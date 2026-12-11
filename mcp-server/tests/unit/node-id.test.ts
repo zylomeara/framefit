@@ -1,5 +1,9 @@
 import { describe, it, expect } from 'vitest';
-import { NODE_ID_RE, normalizeNodeId, COMPOUND_NODE_ID_RE, normalizeCompoundNodeId, normalizeScopedResponseRoot } from '../../src/domain/node-id.js';
+import {
+  NODE_ID_RE, normalizeNodeId, COMPOUND_NODE_ID_RE, normalizeCompoundNodeId,
+  normalizeScopedResponseRoot, formatNodeIdForUrl, buildFigmaUrl,
+  isCompoundInstanceId, compoundOuterInstanceId, findNodesResponseEntry, findCompoundDescendant,
+} from '../../src/domain/node-id.js';
 
 describe('node-id', () => {
   it('NODE_ID_RE matches colon and dash forms', () => {
@@ -72,5 +76,57 @@ describe('compound node id', () => {
   it('rejects a missing or non-string scoped root id', () => {
     expect(normalizeScopedResponseRoot({}, '1:42')).toBeUndefined();
     expect(normalizeScopedResponseRoot({ id: 42 }, '1:42')).toBeUndefined();
+  });
+});
+
+describe('figma_url formatting and compound instance helpers', () => {
+  it('formatNodeIdForUrl converts colons to dashes for plain and compound ids', () => {
+    expect(formatNodeIdForUrl('12:340')).toBe('12-340');
+    expect(formatNodeIdForUrl('12-340')).toBe('12-340');
+    expect(formatNodeIdForUrl('I12:340;56:7890')).toBe('I12-340;56-7890');
+    expect(formatNodeIdForUrl('I12-340;56-7890')).toBe('I12-340;56-7890');
+    expect(formatNodeIdForUrl('I1:2;3:4;5:6')).toBe('I1-2;3-4;5-6');
+  });
+
+  it('buildFigmaUrl builds canonical design URLs', () => {
+    expect(buildFigmaUrl('AbCdEf012345', '12:340')).toBe('https://www.figma.com/design/AbCdEf012345/?node-id=12-340');
+    expect(buildFigmaUrl('AbCdEf012345', 'I12:340;56:7890')).toBe('https://www.figma.com/design/AbCdEf012345/?node-id=I12-340;56-7890');
+  });
+
+  it('identifies compound instance ids and extracts outer instance id', () => {
+    expect(isCompoundInstanceId('12:340')).toBe(false);
+    expect(isCompoundInstanceId('I12:340;56:7890')).toBe(true);
+    expect(isCompoundInstanceId('12-340;56-7890')).toBe(true);
+    expect(compoundOuterInstanceId('12:340')).toBeUndefined();
+    expect(compoundOuterInstanceId('I12:340;56:7890')).toBe('12:340');
+    expect(compoundOuterInstanceId('I12-340;56-7890;78-90')).toBe('12:340');
+  });
+
+  it('findNodesResponseEntry handles I/no-I key variants without colliding on terminal ids', () => {
+    const entry = { document: { id: '12:340;56:7890' } };
+    expect(findNodesResponseEntry({ '12:340;56:7890': entry }, 'I12:340;56:7890')).toBe(entry);
+    expect(findNodesResponseEntry({ 'I12:340;56:7890': entry }, '12:340;56:7890')).toBe(entry);
+    expect(findNodesResponseEntry({ '56:7890': { document: { id: '56:7890' } } }, 'I12:340;56:7890')).toBeUndefined();
+    expect(findNodesResponseEntry({ 'I12:340;56:7890': null }, 'I12:340;56:7890')).toBeUndefined();
+  });
+
+  it('findCompoundDescendant locates exact compound path and distinguishes sibling instances', () => {
+    interface TreeNode { id: string; name: string; children?: TreeNode[] }
+    const target: TreeNode = { id: 'I12:340;56:10;78:20', name: 'Target Label' };
+    const siblingDecoy: TreeNode = { id: 'I12:340;56:20;78:20', name: 'Sibling Label' };
+    const parent: TreeNode = {
+      id: '12:340',
+      name: 'Outer Instance',
+      children: [
+        { id: 'I12:340;56:20', name: 'Second', children: [siblingDecoy] },
+        { id: 'I12:340;56:10', name: 'First', children: [target] },
+      ],
+    };
+    const hit = findCompoundDescendant(parent, 'I12:340;56:10;78:20');
+    expect(hit).toBeDefined();
+    expect(hit!.node).toBe(target);
+    expect(hit!.depth).toBe(2);
+    expect(hit!.ancestors.map((a) => a.id)).toEqual(['12:340', 'I12:340;56:10']);
+    expect(findCompoundDescendant(parent, 'I12:340;99:99')).toBeUndefined();
   });
 });

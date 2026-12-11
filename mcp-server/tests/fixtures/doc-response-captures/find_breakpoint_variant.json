@@ -5,6 +5,7 @@
   "variants": [
     {
       "node_id": "12:300",
+      "figma_url": "https://www.figma.com/design/AbCdEf012345/?node-id=12-300",
       "name": "Desktop",
       "container": "Product card",
       "frame_w": 1280,
@@ -24,6 +25,7 @@
     },
     {
       "node_id": "12:320",
+      "figma_url": "https://www.figma.com/design/AbCdEf012345/?node-id=12-320",
       "name": "Mobile",
       "container": "Product card",
       "frame_w": 375,
@@ -38,6 +40,7 @@
   ],
   "match": {
     "node_id": "12:340",
+    "figma_url": "https://www.figma.com/design/AbCdEf012345/?node-id=12-340",
     "w": 320,
     "variant_node_id": "12:300"
   },

@@ -172,9 +172,9 @@ describe('get_metadata truncation block', () => {
         ? { id, name: `leaf-${id}`, type: 'TEXT' }
         : { id, name: `node-${id}`, type: 'FRAME', children: [chain(`${id}x`, d - 1), chain(`${id}y`, d - 1)] };
     const tree5: RawSceneNode = { id: '0:0', name: 'root', type: 'FRAME', children: [chain('a', 4), chain('b', 4)] };
-    const call = install(tree5, 700);
+    const call = install(tree5, 760);
     const res = await call({ file: 'k', node_id: '0:0', depth: 5 });
-    expect(textOf(res.content[0]).length).toBeLessThanOrEqual(700);
+    expect(textOf(res.content[0]).length).toBeLessThanOrEqual(760);
     const out = JSON.parse(textOf(res.content[0]));
     expect(out.truncation.effective_depth).toBe(2);      // compact fits to depth 2 (pretty → 1)
     expect(out.truncation.min_effective_depth).toBe(2);  // all branches at depth 2 (pretty → 1)

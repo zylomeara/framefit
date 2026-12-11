@@ -57,6 +57,20 @@
       "destructiveHint": true
     }
   },
+  "diff_breakpoints": {
+    "description": "Compare 2 to 4 breakpoint frames (e.g. desktop/laptop/tablet/mobile) in one batch and return ONLY compact deltas between breakpoints: auto-layout axis (row -> col), padding, gap, alignment, size (width/minW/maxW), typography (fontSize/lineHeightPx/fontWeight/textAlign), component/variant swaps, and visibility changes. Matches corresponding nodes across frames by name, structure, component identity, and text, and includes canonical figma_url links on every changed node. Defaults to include_variables:false so callers skip the Figma variables stage unless token deltas are needed.",
+    "inputSchemaKeys": [
+      "depth",
+      "figma_token",
+      "file",
+      "include_variables",
+      "node_ids"
+    ],
+    "digest": "d7eaebff160d32d66bb262bf758c9354114a453b11f21360d525bffc0f8d3cfc",
+    "annotations": {
+      "readOnlyHint": true
+    }
+  },
   "export_assets": {
     "description": "Export Figma nodes as rendered images (PNG/SVG/JPG) and return signed S3 URLs. Use get_metadata first to find node IDs. Returns url:null for nodes Figma could not render. Set include_raw_images:true to also return the ORIGINAL uploaded source images (IMAGE fills) per node as raw_images:[{imageRef,url}].",
     "inputSchemaKeys": [
@@ -180,10 +194,11 @@
       "file",
       "include_component_docs",
       "include_screenshot",
+      "include_variables",
       "node_id",
       "screenshot_scale"
     ],
-    "digest": "e9fd8e0eec4eff5cbe119e06568065c91cac13199ffa62e4869f317d03b5e03d",
+    "digest": "c0d07391819b994ec2ddbbf65bdf2a0d035111671e5317eec5aaea1b9a1fcb84",
     "annotations": {
       "readOnlyHint": true
     }
@@ -209,11 +224,12 @@
       "figma_token",
       "file",
       "include_extractor",
+      "include_variables",
       "max_depth",
       "node_ids",
       "text_leaves"
     ],
-    "digest": "1137fec5a96be978d555a939a554a81d6e03bfcbd5919de73e5da10a70c1c187",
+    "digest": "6638a0980265d81cf51ef96b1cc140aaa2b5f7f40c3d2512fd1cc1ba0b7cd0ef",
     "annotations": {
       "readOnlyHint": true
     }

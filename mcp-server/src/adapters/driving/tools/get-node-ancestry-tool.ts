@@ -3,7 +3,7 @@ import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { ToolDeps } from './get-comments-tool.js';
 import { runTool, jsonResult } from './shared-error-handler.js';
 import { parseFileKey } from '../../../domain/parse-file-key.js';
-import { COMPOUND_NODE_ID_RE, normalizeCompoundNodeId } from '../../../domain/node-id.js';
+import { COMPOUND_NODE_ID_RE, normalizeCompoundNodeId, buildFigmaUrl } from '../../../domain/node-id.js';
 import { resolveAncestry } from '../../../application/node-ancestry.js';
 import type { RawSceneNode } from '../../../domain/figma-raw.js';
 
@@ -158,6 +158,7 @@ export function registerGetNodeAncestryTool(server: McpServer, deps: ToolDeps): 
         const { breadcrumbs, scope } = buildBreadcrumbs(result.path, result.target.id);
         const out: Record<string, unknown> = {
           target: result.target,
+          figma_url: buildFigmaUrl(parsed.value, result.target.id),
           breadcrumbs,
           confirmed: result.confirmed,
         };

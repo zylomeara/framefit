@@ -3,7 +3,7 @@ import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { ToolDeps } from './get-comments-tool.js';
 import { runTool, jsonResult } from './shared-error-handler.js';
 import { parseFileKey } from '../../../domain/parse-file-key.js';
-import { normalizeCompoundNodeId, COMPOUND_NODE_ID_RE } from '../../../domain/node-id.js';
+import { normalizeCompoundNodeId, COMPOUND_NODE_ID_RE, buildFigmaUrl } from '../../../domain/node-id.js';
 import { buildLayoutSpec, FETCH_DEPTH, anyTruncatedSpec } from '../../../domain/layout-spec/projector.js';
 import { buildSetNames } from './component-set-names.js';
 import { matchPairs, type MatchOpts } from '../../../domain/layout-spec/pair-matcher.js';
@@ -129,8 +129,11 @@ export function registerSuggestPairsTool(server: McpServer, deps: ToolDeps): voi
         const s = domSelector(dom.selector, o.dom_path);
         return s === undefined ? o : { ...o, dom_selector: s };
       };
-      return jsonResult({ file: parsed.value, frame: spec.node,
-        pairs: r.pairs.map((p) => withSel(p.candidates ? { ...p, candidates: p.candidates.map(withSel) } : p)),
+      return jsonResult({ file: parsed.value, frame: { ...spec.node, figma_url: buildFigmaUrl(parsed.value, spec.node.id) },
+        pairs: r.pairs.map((p) => {
+          const withUrl = { ...p, figma_url: buildFigmaUrl(parsed.value, p.node_id) };
+          return withSel(withUrl.candidates ? { ...withUrl, candidates: withUrl.candidates.map(withSel) } : withUrl);
+        }),
         unmatched_figma: r.unmatched_figma, unmatched_dom: r.unmatched_dom.map(withSel),
         summary: { paired: r.pairs.length, ambiguous: r.pairs.filter((p) => (p as { ambiguous?: boolean }).ambiguous).length,
           unmatched_figma: r.unmatched_figma.length, unmatched_dom: r.unmatched_dom.length, depth_truncated: r.depth_truncated,

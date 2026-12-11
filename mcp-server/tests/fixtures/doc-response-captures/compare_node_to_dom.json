@@ -3,11 +3,13 @@
   "tolerance_px": 1,
   "frame": {
     "node_id": "12:340",
+    "figma_url": "https://www.figma.com/design/AbCdEf012345/?node-id=12-340",
     "width": 320
   },
   "pairs": [
     {
       "node_id": "12:341",
+      "figma_url": "https://www.figma.com/design/AbCdEf012345/?node-id=12-341",
       "label": "title",
       "selector": ".card__title",
       "rows": [

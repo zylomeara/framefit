@@ -117,6 +117,7 @@ limit.
 | `extractor_mode` | `"loader"` \| `"inline"` (default `"loader"`) | `loader`: a short thunk that fetches the versioned extractor from the server (`GET /api/dom-snapshots/extractor.js`) instead of inlining the whole script every call; stdio serves it from its loopback sidecar and falls back inline only if that bridge is unavailable. `inline`: always return the full extractor script (e.g. if the loader's script-tag injection is CSP-blocked). |
 | `max_depth` | integer 1–8 (default 4) | Capture depth for BOTH sides (Figma projection + emitted extractor). Drill into a `childrenTruncated` branch by re-fetching it deeper (e.g. `max_depth:6`) - pass the SAME `max_depth` to `compare_node_to_dom` for that pair, or the Figma/DOM sides desync. |
 | `text_leaves` | boolean (default `false`) | Instead of the full spec tree, return a flat list of leaf TEXT nodes (id/name/path/text_snippet/typography) under each node_id - one call to enumerate typography for pair-building/inspection, no manual frame->children->text drill. Respects `max_depth`; `text_leaves_truncated` flags leaves beyond the depth cut (raise `max_depth` to reach them). |
+| `include_variables` | boolean (default `true`) | Resolve bound color variables and ancestor variable modes. Set `false` to skip the variables and ancestor-mode stages when only geometry/typography are needed, avoiding latency on large files. |
 | `figma_token` | string | Override Figma PAT |
 
 **Example**

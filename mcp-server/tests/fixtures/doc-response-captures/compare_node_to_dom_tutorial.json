@@ -3,11 +3,13 @@
   "tolerance_px": 1,
   "frame": {
     "node_id": "12:340",
+    "figma_url": "https://www.figma.com/design/AbCdEf012345/?node-id=12-340",
     "width": 320
   },
   "pairs": [
     {
       "node_id": "12:340",
+      "figma_url": "https://www.figma.com/design/AbCdEf012345/?node-id=12-340",
       "label": "card root",
       "selector": ".card",
       "rows": [
@@ -193,6 +195,7 @@
     },
     {
       "node_id": "12:341",
+      "figma_url": "https://www.figma.com/design/AbCdEf012345/?node-id=12-341",
       "label": "title",
       "selector": ".card__title",
       "rows": [
@@ -291,6 +294,7 @@
     },
     {
       "node_id": "12:344",
+      "figma_url": "https://www.figma.com/design/AbCdEf012345/?node-id=12-344",
       "label": "price",
       "selector": ".card__price",
       "rows": [

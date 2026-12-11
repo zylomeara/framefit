@@ -3,7 +3,7 @@ import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { ToolDeps } from './get-comments-tool.js';
 import { runTool, jsonResult } from './shared-error-handler.js';
 import { parseFileKey } from '../../../domain/parse-file-key.js';
-import { normalizeNodeId, NODE_ID_RE } from '../../../domain/node-id.js';
+import { normalizeNodeId, NODE_ID_RE, buildFigmaUrl } from '../../../domain/node-id.js';
 import type { RawSceneNode } from '../../../domain/figma-raw.js';
 import { widthNoiseTolerance } from '../../../domain/layout-spec/diff.js';
 import { scanPlaceholders } from './compare-node-to-dom-tool.js';
@@ -342,6 +342,7 @@ export function registerFindBreakpointVariantTool(server: McpServer, deps: ToolD
 
           return {
             node_id: c.node.id,
+            figma_url: buildFigmaUrl(parsed.value, c.node.id),
             name: c.node.name,
             ...(variantPh > 0 ? { placeholders: variantPh } : {}),
             ...(c.container !== undefined ? { container: c.container } : {}),
@@ -354,7 +355,7 @@ export function registerFindBreakpointVariantTool(server: McpServer, deps: ToolD
           notes.push(`content fetch returned no document for ${undelivered.length} variant(s) (${undelivered.join(', ')}) — their widths and placeholder scan come from the walk slice; a missing placeholders field is not an absence claim.`);
         }
 
-        let match: { node_id: string; w: number; variant_node_id: string; placeholders?: number; variant_placeholders?: number } | null = null;
+        let match: { node_id: string; figma_url: string; w: number; variant_node_id: string; placeholders?: number; variant_placeholders?: number } | null = null;
         if (best && best.diff <= tolerance) {
           const matchedPh = phByNode.get(best.nodeId) ?? 0;
           // match.variant_placeholders: the matched candidate's own slice can be clean while
@@ -365,7 +366,7 @@ export function registerFindBreakpointVariantTool(server: McpServer, deps: ToolD
           // note's own escape route would offer (measured by the release claim-verification).
           const matchedVariantPh = variantType.get(best.variantNodeId) !== 'COMPONENT_SET'
             ? (phByVariant.get(best.variantNodeId) ?? 0) : 0;
-          match = { node_id: best.nodeId, w: best.w, variant_node_id: best.variantNodeId,
+          match = { node_id: best.nodeId, figma_url: buildFigmaUrl(parsed.value, best.nodeId), w: best.w, variant_node_id: best.variantNodeId,
             ...(matchedPh > 0 ? { placeholders: matchedPh } : {}),
             ...(matchedPh === 0 && matchedVariantPh > 0 ? { variant_placeholders: matchedVariantPh } : {}) };
           const variant = variantsOut.find((v) => v.node_id === best!.variantNodeId);

@@ -1153,7 +1153,7 @@ describe('compare_node_to_dom tool', () => {
       expect(fill.figma).not.toBe(RAW);
       expect(fill.figma).not.toBe(DEFAULT);
       expect(fill.figma).not.toBe(FOREIGN);
-      expect(out.frame).toEqual({ node_id: '9:1' });
+      expect(out.frame).toEqual({ node_id: '9:1', figma_url: 'https://www.figma.com/design/abc/?node-id=9-1' });
       expect(out.pairs[0].rows).toContainEqual(expect.objectContaining({ prop: 'frame', figma: '9:1' }));
       expect(getDocumentByIdsRaw).toHaveBeenCalledTimes(1);
     });
@@ -1187,7 +1187,7 @@ describe('compare_node_to_dom tool', () => {
       })).content[0].text);
 
       expect(getFrameRaw).toHaveBeenCalledTimes(2);
-      expect(out.frame).toEqual({ node_id: '9:1', width: 375 });
+      expect(out.frame).toEqual({ node_id: '9:1', figma_url: 'https://www.figma.com/design/abc/?node-id=9-1', width: 375 });
       expect(out.verification.frame_coverage.enumeration_source).toBe('pair_fetch');
     });
 
@@ -1716,7 +1716,7 @@ describe('compare_node_to_dom tool', () => {
     expect(getNodesRaw).toHaveBeenCalledTimes(1);
     expect(getNodesRaw).toHaveBeenCalledWith('abc', ['1:1', '9:1'], 5); // FETCH_DEPTH 4→5 (peek headroom)
     const out = JSON.parse(res.content[0].text);
-    expect(out.frame).toEqual({ node_id: '9:1', width: 375 });
+    expect(out.frame).toEqual({ node_id: '9:1', figma_url: 'https://www.figma.com/design/abc/?node-id=9-1', width: 375 });
     const gap = out.pairs[0].rows.find((r: any) => r.prop.startsWith('gap[0]'));
     expect(gap).toMatchObject({ figma: 20, dom: 48, status: 'fail' });
     expect(out.summary.fail).toBeGreaterThanOrEqual(1);
@@ -2509,7 +2509,7 @@ describe('compare_node_to_dom tool', () => {
       }));
       // budget=6000: measured by a run between the compact boundaries of the correct (6170) and mutant
       // (5842) code — see the comment above. The constant is fixed AFTER measurement, not guessed.
-      const TIGHT_BUDGET = 6000;
+      const TIGHT_BUDGET = 6250;
       const run = harness({ getNodesRaw }, TIGHT_BUDGET);
       const res = await run({
         file: 'abc',
