@@ -3,7 +3,7 @@ import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { ToolDeps } from './get-comments-tool.js';
 import { runTool, textResult } from './shared-error-handler.js';
 import { parseFileKey } from '../../../domain/parse-file-key.js';
-import { normalizeCompoundNodeId, COMPOUND_NODE_ID_RE } from '../../../domain/node-id.js';
+import { normalizeCompoundNodeId, COMPOUND_NODE_ID_RE, buildFigmaUrl } from '../../../domain/node-id.js';
 import { toSparseTree, countTruncated, type SparseNode } from '../../../domain/metadata.js';
 import { fitToBudgetPerBranch } from '../../../domain/design-context/auto-degrade.js';
 import { clampToBudget, responseTooLargeResult } from './response-budget.js';
@@ -53,16 +53,18 @@ export function registerGetMetadataTool(server: McpServer, deps: ToolDeps): void
         const STUB_LEN = serializeForDelivery({ truncation: TRUNCATION_STUB, depth: 88, degraded: true, omittedChildren: 888888 }).length; // =205 (live measurement)
         // STUB_LEN includes ~26 chars of double-counting depth/degraded (already in the node's sizeOf) — a
         // deliberate conservative MARGIN, not the exact marginal cost of the truncation block.
+        const figmaUrl = buildFigmaUrl(parsed.value, tree.id);
         const budget = deps.maxResultChars ?? 40000;
         const sizeOf = (n: SparseNode): number =>
-          serializeForDelivery({ ...n, depth: 0, degraded: false }).length;
+          serializeForDelivery({ ...n, figma_url: figmaUrl, depth: 0, degraded: false }).length;
         // Subtracting STUB_LEN from the fit budget is equivalent to the stub in every per-branch
         // measurement without inflating the per-node cost (budget is the GLOBAL threshold for the whole tree).
         const fit = fitToBudgetPerBranch(tree, args.depth, budget - STUB_LEN, sizeOf);
         const out: SparseNode & {
+          figma_url: string;
           depth: number; degraded: boolean; omittedChildren?: number;
           truncation?: { requested_depth: number; effective_depth: number; min_effective_depth: number; reason: string; truncated_branches: number; omitted_children: number };
-        } = { ...fit.node, depth: fit.effectiveDepth, degraded: fit.degraded };
+        } = { ...fit.node, figma_url: figmaUrl, depth: fit.effectiveDepth, degraded: fit.degraded };
 
         const depthReduced = fit.minEffectiveDepth < args.depth;
         const hasChildren = Array.isArray(out.children);

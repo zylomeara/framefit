@@ -3,7 +3,7 @@ import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { ToolDeps } from './get-comments-tool.js';
 import { runTool, textResult } from './shared-error-handler.js';
 import { parseFileKey } from '../../../domain/parse-file-key.js';
-import { normalizeCompoundNodeId, COMPOUND_NODE_ID_RE } from '../../../domain/node-id.js';
+import { normalizeCompoundNodeId, COMPOUND_NODE_ID_RE, buildFigmaUrl } from '../../../domain/node-id.js';
 import { buildLayoutSpec, collectLeafTexts, VIEW_CAPS, type ViewCaps } from '../../../domain/layout-spec/projector.js';
 import { buildHydrationReceipt } from '../../../domain/layout-spec/frame-receipt.js';
 import { buildSpacing, buildCoverage, buildSkeleton } from '../../../domain/layout-spec/views.js';
@@ -90,6 +90,7 @@ export function registerGetViewTool(server: McpServer, deps: ToolDeps): void {
           view,
           effective_max_depth: effDepth,
           node_id: id,
+          figma_url: buildFigmaUrl(parsed.value, id),
           ...(items.length ? { [view]: items[0] } : {}),
           hydration,
         });

@@ -3,7 +3,8 @@
   "frame": {
     "id": "12:340",
     "name": "Product card",
-    "type": "FRAME"
+    "type": "FRAME",
+    "figma_url": "https://www.figma.com/design/AbCdEf012345/?node-id=12-340"
   },
   "pairs": [
     {
@@ -29,6 +30,7 @@
       "dom_tag": "h3",
       "figma_text": "Product card",
       "dom_text": "Product card",
+      "figma_url": "https://www.figma.com/design/AbCdEf012345/?node-id=12-341",
       "dom_selector": ":is(.card) > :nth-child(1)"
     }
   ],

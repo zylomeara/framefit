@@ -14,7 +14,7 @@ import type { ToolDeps } from './get-comments-tool.js';
 import { runTool, jsonResult } from './shared-error-handler.js';
 import { serializeForDelivery } from './serialize.js';
 import { parseFileKey } from '../../../domain/parse-file-key.js';
-import { normalizeCompoundNodeId, normalizeScopedResponseRoot, COMPOUND_NODE_ID_RE } from '../../../domain/node-id.js';
+import { normalizeCompoundNodeId, normalizeScopedResponseRoot, COMPOUND_NODE_ID_RE, buildFigmaUrl, findNodesResponseEntry } from '../../../domain/node-id.js';
 import { simplify } from '../../../domain/design-context/simplify.js';
 import { buildVariableIndex, resolveBoundVariable, resolveBoundVariableInMode, boundVariableId, type VariableIndex } from '../../../domain/variables.js';
 import {
@@ -46,6 +46,8 @@ const InputSchema = {
     .describe('Subtree depth to extract (default 4). When the result exceeds the size budget the server auto-reduces depth (down to 1) instead of refusing; check degraded/depth in the response.'),
   include_component_docs: z.boolean().default(true)
     .describe('Include human-authored component descriptions/documentation links as a deduped `components` map keyed by component id. Default true (cheap - reuses the Code Connect component fetch); set false to shrink output.'),
+  include_variables: z.boolean().default(true)
+    .describe('Resolve bound variables and ancestor variable modes (default true). Set false to skip variables, library-graph alias lookup, and ancestor-mode discovery when only geometry/typography are needed.'),
   include_screenshot: z.boolean().default(false)
     .describe('When true, also attach a short-lived signed PNG `screenshot` URL of the node for visual context (token-light - a URL string, never inline base64; default false to keep responses lean). Use get_screenshot for inline/SVG/scale control.'),
   screenshot_scale: z.number().min(0.25).max(4).default(2)
@@ -331,7 +333,7 @@ export function registerGetDesignContextTool(server: McpServer, deps: ToolDeps):
           }
           throw err;
         }
-        const entry = nodes.nodes[id];
+        const entry = findNodesResponseEntry(nodes.nodes, id);
         if (!entry) throw new Error(`node ${id} not found in file`);
         const scopedDoc = normalizeScopedResponseRoot(entry.document, id);
         if (!scopedDoc) throw new Error(`node ${id} returned a malformed scoped root`);
@@ -358,289 +360,209 @@ export function registerGetDesignContextTool(server: McpServer, deps: ToolDeps):
         };
         const doc = pruneToRequestedDepth(scopedDoc, 0);
 
-        progress('resolving variables', 35);
-        // Best-effort variable resolution; absent on non-Enterprise → raw hex. Capped at
-        // min(25s, remaining) and skipped outright when under 5s remains — every exit lands
-        // on the existing idx-undefined honesty path (raw hex, mode_context suppressed).
+        const includeVariables = args.include_variables !== false;
         let idx: VariableIndex | undefined;
         let resolveToken: ((bv: typeof doc.boundVariables, key: string) => string | null) | undefined;
-        if (remaining() < 5_000) {
-          stageDegraded('variables', 'time_budget');
-        } else {
-          try {
-            // REAL per-call timeout instead of a race: buildApi(token, timeoutMs) hands the adapter
-            // a fresh AbortController capped at the remaining budget (clamped 1s..25s), so the abort
-            // happens INSIDE FigmaRestAdapter and every exit is a settled outcome — an over-budget
-            // fetch throws the adapter's timeout FigmaApiError ('… timed out …'), and a 429 arriving
-            // before the cap rethrows as rate_limited. A late 429 can therefore never be swallowed
-            // into a quiet degraded success (the round-2 race bug). Trade-off: a real abort means a
-            // late success no longer warms the variables read cache — the negative cache (which must
-            // NOT cache rate_limited) covers the broken-endpoint case instead. Read caches are shared
-            // across buildApi instances (single factory in server.ts), so this extra instance reuses them.
-            const varsApi = deps.buildApi(token, Math.max(1_000, Math.min(25_000, remaining())), deadlineAt);
-            idx = buildVariableIndex(await varsApi.getVariablesLocal(parsed.value));
-            resolveToken = (bv, key) => resolveBoundVariable(bv, key, idx!);
-          } catch (err) {
-            // Variables are optional enrichment — degrade to raw hex on any failure
-            // EXCEPT rate limiting, which must surface so the agent backs off (and
-            // the node tree is already cached, so a retry is cheap).
-            if (err instanceof FigmaApiError && err.kind === 'rate_limited') throw err;
-            deps.logger.info({ err: (err as Error).message }, 'design_context.variables_unavailable');
-            stageDegraded('variables',
-              (err as Error).message.startsWith('cached: ') ? 'cached_error'
-              : (err as Error).message.includes('timed out') ? 'time_budget' : 'error');
-          }
-        }
-
-        // Build the single-tenant env library graph before ANY variableGraph read below. This one
-        // await DOMINATES every read site — the up-front resolve block, needsAncestors, the
-        // mode-context scan (bindingIsUntracked), and resolveTokenMode — NOT merely the first, so a
-        // cross-library binding reachable ONLY via a late path (e.g. a node-scalar in the mode-context
-        // scan) still resolves. Idempotent/fail-soft; a no-op for the MT wrappers and when no env
-        // graph is configured. Placed after the core subtree + variables fetches so the lazy library
-        // sync overlaps naturally rather than serializing ahead of the answer's core fetch.
-        await deps.variableGraph?.ensureReady?.();
-
-        // Cross-library bound vars: resolve to a hex up-front and hand the simplifier a
-        // sync lookup. Graph-first (sync); for keys the graph misses, fall back to the
-        // snapshot (async DB lookup — covers too-large files REST can't serve). Best-effort.
         let resolveSnapshot: ((bv: typeof doc.boundVariables, key: string) => string | null) | undefined;
-        if (deps.variableGraph || deps.variableSnapshot) {
-          try {
-            const externalIds = collectExternalAliasIds(doc, idx);
-            const keys = [...new Set(externalIds.map(extractLibraryKey).filter((k): k is string => k !== null))];
-            if (keys.length) {
-              const graphHits = new Map<string, { value: string; name?: string }>();
-              if (deps.variableGraph) {
-                for (const k of keys) {
-                  const hit = deps.variableGraph.resolve(k);
-                  if (hit) graphHits.set(k, { value: hit.value, name: hit.name });
+        let ancestorNodesRootToParent: RawSceneNode[] = [];
+        let coverageComplete = false;
+        let ancestorDiscoveryWanted = false;
+        const modeCtxStats = { pinnedAxisUsed: false, untrackedBinding: false, unconfirmedDefaultUsed: false, untrackedKinds: [] as string[] };
+        let pinsInScope = false;
+        let resolveTokenMode: ((n: RawSceneNode, key: 'fills' | 'strokes') => ResolvedToken | null) | undefined;
+
+        if (includeVariables) {
+          progress('resolving variables', 35);
+          // Best-effort variable resolution; absent on non-Enterprise → raw hex. Capped at
+          // min(25s, remaining) and skipped outright when under 5s remains — every exit lands
+          // on the existing idx-undefined honesty path (raw hex, mode_context suppressed).
+          if (remaining() < 5_000) {
+            stageDegraded('variables', 'time_budget');
+          } else {
+            try {
+              const varsApi = deps.buildApi(token, Math.max(1_000, Math.min(25_000, remaining())), deadlineAt);
+              idx = buildVariableIndex(await varsApi.getVariablesLocal(parsed.value));
+              resolveToken = (bv, key) => resolveBoundVariable(bv, key, idx!);
+            } catch (err) {
+              if (err instanceof FigmaApiError && err.kind === 'rate_limited') throw err;
+              deps.logger.info({ err: (err as Error).message }, 'design_context.variables_unavailable');
+              stageDegraded('variables',
+                (err as Error).message.startsWith('cached: ') ? 'cached_error'
+                : (err as Error).message.includes('timed out') ? 'time_budget' : 'error');
+            }
+          }
+
+          await deps.variableGraph?.ensureReady?.();
+
+          if (deps.variableGraph || deps.variableSnapshot) {
+            try {
+              const externalIds = collectExternalAliasIds(doc, idx);
+              const keys = [...new Set(externalIds.map(extractLibraryKey).filter((k): k is string => k !== null))];
+              if (keys.length) {
+                const graphHits = new Map<string, { value: string; name?: string }>();
+                if (deps.variableGraph) {
+                  for (const k of keys) {
+                    const hit = deps.variableGraph.resolve(k);
+                    if (hit) graphHits.set(k, { value: hit.value, name: hit.name });
+                  }
+                }
+                const missed = keys.filter((k) => !graphHits.has(k));
+                const snapHits = deps.variableSnapshot && missed.length ? await deps.variableSnapshot.lookup(missed) : undefined;
+                if (graphHits.size || (snapHits && snapHits.size)) {
+                  resolveSnapshot = (bv, key) => {
+                    const boundId = boundVariableId(bv, key);
+                    if (!boundId) return null;
+                    const k = extractLibraryKey(boundId);
+                    if (!k) return null;
+                    const g = graphHits.get(k);
+                    if (g !== undefined) return g.name ? `var(--${cssVarName(g.name)}, ${g.value})` : g.value;
+                    const s = snapHits?.get(k)?.value;
+                    return s != null ? String(s) : null;
+                  };
                 }
               }
-              const missed = keys.filter((k) => !graphHits.has(k));
-              const snapHits = deps.variableSnapshot && missed.length ? await deps.variableSnapshot.lookup(missed) : undefined;
-              if (graphHits.size || (snapHits && snapHits.size)) {
-                resolveSnapshot = (bv, key) => {
-                  const id = boundVariableId(bv, key);
-                  if (!id) return null;
-                  const k = extractLibraryKey(id);
-                  if (!k) return null;
-                  const g = graphHits.get(k);
-                  if (g !== undefined) return g.name ? `var(--${cssVarName(g.name)}, ${g.value})` : g.value;
-                  const s = snapHits?.get(k)?.value;
-                  return s != null ? String(s) : null;
-                };
-              }
+            } catch (err) {
+              if (err instanceof FigmaApiError && err.kind === 'rate_limited') throw err;
+              deps.logger.info({ err: (err as Error).message }, 'design_context.alias_resolution_unavailable');
             }
-          } catch (err) {
-            if (err instanceof FigmaApiError && err.kind === 'rate_limited') throw err;
-            deps.logger.info({ err: (err as Error).message }, 'design_context.alias_resolution_unavailable');
           }
-        }
 
-        // --- node-mode resolution (pointer #1) ---
-        const subtreeModes = collectSubtreeModes(doc);                 // nodeId -> modes inherited from doc down
-        const nodeStack = (nodeId: string): ModeStack => subtreeModes.get(nodeId) ?? new Map();
+          // --- node-mode resolution (pointer #1) ---
+          const subtreeModes = collectSubtreeModes(doc);
+          const nodeStack = (nodeId: string): ModeStack => subtreeModes.get(nodeId) ?? new Map();
 
-        // First bound-variable alias id for a paint key: node-level, else paint-level (fills[].boundVariables.color).
-        const paintAliasId = (paints: RawPaint[] | undefined): string | undefined =>
-          paints?.map((p) => p.boundVariables?.color?.id).find((x): x is string => !!x);
-        const aliasIdFor = (n: RawSceneNode, key: 'fills' | 'strokes'): string | undefined =>
-          boundVariableId(n.boundVariables, key) ?? paintAliasId(n[key]);
+          const paintAliasId = (paints: RawPaint[] | undefined): string | undefined =>
+            paints?.map((p) => p.boundVariables?.color?.id).find((x): x is string => !!x);
+          const aliasIdFor = (n: RawSceneNode, key: 'fills' | 'strokes'): string | undefined =>
+            boundVariableId(n.boundVariables, key) ?? paintAliasId(n[key]);
 
-        // Does the subtree bind any fill/stroke whose mode the subtree alone can't pin down?
-        // (a local multi-mode collection with no explicit mode in the subtree, or ANY cross-library binding)
-        // Raw above-root ancestor nodes (root→parent), lib-key-folded WITH the subtree chain below
-        // to build the graph resolver's nearest-wins-by-library-key stack (see graphStackFor).
-        let ancestorNodesRootToParent: RawSceneNode[] = [];
-        const needsAncestors = (): boolean => {
-          let need = false;
-          const visit = (n: RawSceneNode): void => {
-            if (need) return;   // decided — stop walking (avoids further resolve() lookups)
-            if (n.visible === false) return;
-            for (const key of BOUND_PAINT_KEYS) {
-              const aliasId = aliasIdFor(n, key);
-              if (!aliasId) continue;
-              const v = idx?.byId.get(aliasId);
-              if (v) {
-                const modes = idx!.collectionModes.get(v.variableCollectionId) ?? [];
-                if (modes.length > 1 && effectiveMode(nodeStack(n.id), v.variableCollectionId, undefined) === null) need = true;
-              } else if (deps.variableGraph) {
-                // cross-library: ancestors matter ONLY when the top collection is multi-mode. A
-                // single-mode top binding renders inline (mode_dependent stays false) regardless of
-                // any ancestor mode, so targeted projection for it is pure waste.
-                // isMultiMode counts modes by existence (exact mirror of resolveInMode's mode-object
-                // condition, robust to a partial-sync collection with an unresolvable mode); when
-                // that signal is absent, fall back to resolve().modesByName (present iff multi-mode).
-                const libKey = extractLibraryKey(aliasId);
-                const vg = deps.variableGraph;
-                if (libKey && (vg.isMultiMode?.(libKey) ?? vg.resolve(libKey)?.modesByName != null)) need = true;
+          const needsAncestors = (): boolean => {
+            let need = false;
+            const visit = (n: RawSceneNode): void => {
+              if (need) return;
+              if (n.visible === false) return;
+              for (const key of BOUND_PAINT_KEYS) {
+                const aliasId = aliasIdFor(n, key);
+                if (!aliasId) continue;
+                const v = idx?.byId.get(aliasId);
+                if (v) {
+                  const modes = idx!.collectionModes.get(v.variableCollectionId) ?? [];
+                  if (modes.length > 1 && effectiveMode(nodeStack(n.id), v.variableCollectionId, undefined) === null) need = true;
+                } else if (deps.variableGraph) {
+                  const libKey = extractLibraryKey(aliasId);
+                  const vg = deps.variableGraph;
+                  if (libKey && (vg.isMultiMode?.(libKey) ?? vg.resolve(libKey)?.modesByName != null)) need = true;
+                }
               }
-            }
-            for (const c of n.children ?? []) visit(c);
+              for (const c of n.children ?? []) visit(c);
+            };
+            visit(doc);
+            return need;
           };
-          visit(doc);
-          return need;
-        };
 
-        // coverageComplete threads to the mode resolvers. It is true ONLY when
-        // discovery actually RAN and confirmed the request node's full ancestor chain. A SKIPPED
-        // discovery cannot claim complete coverage: needsAncestors() only inspects each binding's
-        // DIRECTLY-bound collection, never its downstream alias hops, so a directly-pinned binding
-        // may still alias into a multi-mode collection that nothing in the subtree pins. Defaulting
-        // to false keeps such a downstream fallback honestly 'default' — never a false 'node'.
-        progress('discovering ancestor modes', 55);
-        let coverageComplete = false;
-        const ancestorDiscoveryWanted = needsAncestors();
-        if (ancestorDiscoveryWanted) {
-          try {
-            // Bounded, size-guarded ancestor discovery: one targeted batch ladder (4 -> 8 -> 16)
-            // stops when the request node is proven or a depth/byte/time bound is hit, then degrades
-            // honestly (coverageComplete=false -> resolvers stay at honest 'default').
-            // The leading positional `api` arg is discoverAncestorModes' no-deadline fallback,
-            // exercised directly by its own unit tests; THIS call always passes both `deadlineAt`
-            // and `makeCappedApi` below, so every fetch inside always resolves through the fresh
-            // capped instance and the fallback branch is structurally unreachable here. Passing the
-            // already-built `coreApi` (rather than constructing a separate, genuinely unused plain
-            // instance) avoids an extra dead buildApi call purely to satisfy the required parameter.
-            const disc = await discoverAncestorModes(coreApi, parsed.value, id, nodes.version, deps.logger,
-              { deadlineAt, makeCappedApi: (capMs) => deps.buildApi(token, capMs, deadlineAt) });
-            ancestorNodesRootToParent = disc.nodesRootToParent;
-            coverageComplete = disc.coverageComplete;
-            if (disc.reason) stageDegraded('ancestor_discovery', disc.reason === 'time_budget' ? 'time_budget' : 'error', disc.reason);
-          } catch (err) {
-            if (err instanceof FigmaApiError && err.kind === 'rate_limited') throw err;
-            deps.logger.info({ err: (err as Error).message }, 'design_context.ancestor_modes_unavailable');
-            stageDegraded('ancestor_discovery', 'error');
+          progress('discovering ancestor modes', 55);
+          ancestorDiscoveryWanted = needsAncestors();
+          if (ancestorDiscoveryWanted) {
+            try {
+              const disc = await discoverAncestorModes(coreApi, parsed.value, id, nodes.version, deps.logger,
+                { deadlineAt, makeCappedApi: (capMs) => deps.buildApi(token, capMs, deadlineAt) });
+              ancestorNodesRootToParent = disc.nodesRootToParent;
+              coverageComplete = disc.coverageComplete;
+              if (disc.reason) stageDegraded('ancestor_discovery', disc.reason === 'time_budget' ? 'time_budget' : 'error', disc.reason);
+            } catch (err) {
+              if (err instanceof FigmaApiError && err.kind === 'rate_limited') throw err;
+              deps.logger.info({ err: (err as Error).message }, 'design_context.ancestor_modes_unavailable');
+              stageDegraded('ancestor_discovery', 'error');
+            }
           }
+
+          const subtreeChains = collectSubtreeChains(doc);
+          const fullChainFor = (n: RawSceneNode): RawSceneNode[] =>
+            [...ancestorNodesRootToParent, ...(subtreeChains.get(n.id) ?? [n])];
+          const exactEvidenceFor = (n: RawSceneNode): ModeEvidenceStack =>
+            buildExactModeEvidence(fullChainFor(n), n.id);
+          const graphEvidenceFor = (n: RawSceneNode): ModeEvidenceStack =>
+            buildGraphModeEvidence(fullChainFor(n), n.id);
+          const stackFor = (n: RawSceneNode): ModeStack => modeIds(exactEvidenceFor(n));
+          const graphStackFor = (n: RawSceneNode): ModeStack => modeIds(graphEvidenceFor(n));
+
+          pinsInScope = ancestorNodesRootToParent.some((a) => Object.keys(a.explicitVariableModes ?? {}).length > 0);
+          const TRACKED_BV_KEYS = new Set<string>(BOUND_PAINT_KEYS);
+          const bindingIsUntracked = (a: RawVariableAlias | undefined): boolean => {
+            const bindId = a?.id;
+            if (!bindId) return false;
+            const v = idx?.byId.get(bindId);
+            if (v) {
+              const modes = idx!.collectionModes.get(v.variableCollectionId);
+              return modes ? modes.length > 1 : true;
+            }
+            const libKey = extractLibraryKey(bindId);
+            const vg = deps.variableGraph;
+            if (libKey && vg) {
+              const hit = vg.resolve(libKey);
+              if (!hit) return true;
+              return vg.isMultiMode?.(libKey) ?? (hit.modesByName != null);
+            }
+            return true;
+          };
+          const aliasList = (val: RawVariableAlias | RawVariableAlias[] | undefined): RawVariableAlias[] =>
+            Array.isArray(val) ? val : val ? [val] : [];
+          const markUntracked = (kind: string): void => {
+            modeCtxStats.untrackedBinding = true;
+            if (!modeCtxStats.untrackedKinds.includes(kind)) modeCtxStats.untrackedKinds.push(kind);
+          };
+          const scanModeContextScope = (n: RawSceneNode): void => {
+            if (Object.keys(n.explicitVariableModes ?? {}).length > 0) pinsInScope = true;
+            for (const p of [...(n.fills ?? []), ...(n.strokes ?? [])]) {
+              if (p.gradientStops?.some((s) => bindingIsUntracked(s.boundVariables?.color))) markUntracked('gradient-stop');
+              for (const [k, val] of Object.entries(p.boundVariables ?? {})) {
+                if (k !== 'color' && aliasList(val).some(bindingIsUntracked)) markUntracked('paint-prop');
+              }
+            }
+            for (const [k, val] of Object.entries(n.boundVariables ?? {})) {
+              if (!TRACKED_BV_KEYS.has(k) && aliasList(val).some(bindingIsUntracked)) markUntracked('node-scalar');
+            }
+            for (const e of n.effects ?? []) {
+              for (const val of Object.values(e.boundVariables ?? {})) {
+                if (aliasList(val).some(bindingIsUntracked)) markUntracked('effect');
+              }
+            }
+            for (const c of n.children ?? []) scanModeContextScope(c);
+          };
+          scanModeContextScope(doc);
+
+          const withModeHint = (t: ResolvedToken): ResolvedToken =>
+            t.effective_mode_source === 'unverifiable'
+              ? { ...t, hint: 'mode evidence incomplete - default_value is diagnostic only; do not use it as the rendered color' }
+              : t;
+
+          resolveTokenMode = (n: RawSceneNode, key: 'fills' | 'strokes'): ResolvedToken | null => {
+            const aliasId = aliasIdFor(n, key);
+            if (!aliasId) return null;
+            const bv = { [key]: { type: 'VARIABLE_ALIAS' as const, id: aliasId } };
+            if (idx) {
+              const local = resolveBoundVariableInMode(
+                bv, key, idx, stackFor(n), coverageComplete, exactEvidenceFor(n), modeCtxStats,
+              );
+              if (local) return local.mode_dependent ? withModeHint(local) : null;
+            }
+            const libKey = extractLibraryKey(aliasId);
+            const inMode = libKey ? deps.variableGraph?.resolveInMode?.(
+              libKey, graphStackFor(n), coverageComplete, graphEvidenceFor(n),
+            ) : undefined;
+            if (inMode) {
+              if (inMode.pinned_axis_used) modeCtxStats.pinnedAxisUsed = true;
+              if (inMode.unconfirmed_default_used) modeCtxStats.unconfirmedDefaultUsed = true;
+              if (inMode.mode_dependent) {
+                const { pinned_axis_used: _pinned, unconfirmed_default_used: _unconfirmed, ...token } = inMode;
+                return withModeHint(token);
+              }
+              return null;
+            }
+            modeCtxStats.untrackedBinding = true;
+            return null;
+          };
         }
-
-        // Effective stack for the LOCAL (exact-id) resolver = ancestors (above the request root)
-        // overridden by the subtree chain. Local (in-file) collection ids have no "/" so they never
-        // de-dupe by library key and a file's subscribed collection uses a consistent instance id —
-        // an exact-id merge stays correct here. (effectiveMode does an exact stack.get(collectionId).)
-        const subtreeChains = collectSubtreeChains(doc);   // nodeId -> [request-root … node]
-        const fullChainFor = (n: RawSceneNode): RawSceneNode[] =>
-          [...ancestorNodesRootToParent, ...(subtreeChains.get(n.id) ?? [n])];
-        const exactEvidenceFor = (n: RawSceneNode): ModeEvidenceStack =>
-          buildExactModeEvidence(fullChainFor(n), n.id);
-        const graphEvidenceFor = (n: RawSceneNode): ModeEvidenceStack =>
-          buildGraphModeEvidence(fullChainFor(n), n.id);
-        const stackFor = (n: RawSceneNode): ModeStack => modeIds(exactEvidenceFor(n));
-        const graphStackFor = (n: RawSceneNode): ModeStack => modeIds(graphEvidenceFor(n));
-
-        // mode_context accumulators: positive-evidence tracking across ALL bindings.
-        const modeCtxStats = { pinnedAxisUsed: false, untrackedBinding: false, unconfirmedDefaultUsed: false, untrackedKinds: [] as string[] };
-
-        // Pins in the fetched scope (post-prune subtree + discovered ancestors) and
-        // gradient-stop bindings (never reach resolveTokenMode → structurally untracked). Pins
-        // BELOW the depth cut cannot affect shown nodes — their stacks fold only in-scope ancestors.
-        let pinsInScope = ancestorNodesRootToParent.some((a) => Object.keys(a.explicitVariableModes ?? {}).length > 0);
-        // The only bound-variable paths this tool tracks through resolveTokenMode are
-        // node/paint-level fills and strokes. Any other binding — a scalar prop (cornerRadius,
-        // opacity, strokeWeight, layout gap/padding, text props), an effect (shadow) color, or a
-        // gradient stop — renders RAW from the Figma payload; a "clean" scan must not claim
-        // positive evidence when such a binding could be mode-dependent and branded.
-        const TRACKED_BV_KEYS = new Set<string>(BOUND_PAINT_KEYS);
-        // Granular: a binding OUTSIDE the tracked fills/strokes paths is safe iff its
-        // variable is provably SINGLE-mode (one value — cannot vary by brand). Multi-mode or
-        // unresolvable (dangling id, key not in graph, no graph) stays untracked: no positive
-        // evidence. Multiplicity only — never the value or mode; sync lookups, no new fetches.
-        const bindingIsUntracked = (a: RawVariableAlias | undefined): boolean => {
-          const bindId = a?.id;
-          if (!bindId) return false;                                   // not a binding
-          const v = idx?.byId.get(bindId);
-          if (v) {
-            const modes = idx!.collectionModes.get(v.variableCollectionId);
-            return modes ? modes.length > 1 : true;                    // unknown collection → conservative
-          }
-          const libKey = extractLibraryKey(bindId);
-          const vg = deps.variableGraph;
-          if (libKey && vg) {
-            const hit = vg.resolve(libKey);
-            if (!hit) return true;                                     // key not in the graph → unresolvable
-            // isMultiMode counts modes by existence; hit.modesByName is the legacy multi signal.
-            return vg.isMultiMode?.(libKey) ?? (hit.modesByName != null);
-          }
-          return true;                                                 // no idx entry, no graph → unresolvable
-        };
-        const aliasList = (val: RawVariableAlias | RawVariableAlias[] | undefined): RawVariableAlias[] =>
-          Array.isArray(val) ? val : val ? [val] : [];
-        const markUntracked = (kind: string): void => {
-          modeCtxStats.untrackedBinding = true;
-          if (!modeCtxStats.untrackedKinds.includes(kind)) modeCtxStats.untrackedKinds.push(kind);
-        };
-        const scanModeContextScope = (n: RawSceneNode): void => {
-          if (Object.keys(n.explicitVariableModes ?? {}).length > 0) pinsInScope = true;
-          for (const p of [...(n.fills ?? []), ...(n.strokes ?? [])]) {
-            if (p.gradientStops?.some((s) => bindingIsUntracked(s.boundVariables?.color))) markUntracked('gradient-stop');
-            // Paint-level bindings other than `color` (e.g. the layer-opacity slider) feed the
-            // rendered hex's alpha channel; safe only when the bound variable is single-mode.
-            for (const [k, val] of Object.entries(p.boundVariables ?? {})) {
-              if (k !== 'color' && aliasList(val).some(bindingIsUntracked)) markUntracked('paint-prop');
-            }
-          }
-          // Bindings outside the mode-tracked fills/strokes paths (scalar props, text
-          // props) — safe only when the bound variable is single-mode.
-          for (const [k, val] of Object.entries(n.boundVariables ?? {})) {
-            if (!TRACKED_BV_KEYS.has(k) && aliasList(val).some(bindingIsUntracked)) markUntracked('node-scalar');
-          }
-          for (const e of n.effects ?? []) {
-            for (const val of Object.values(e.boundVariables ?? {})) {
-              if (aliasList(val).some(bindingIsUntracked)) markUntracked('effect');
-            }
-          }
-          for (const c of n.children ?? []) scanModeContextScope(c);
-        };
-        scanModeContextScope(doc);
-
-        // Tool boundary only: when mode evidence is incomplete, attach the exact warning that
-        // prevents consumers from treating the diagnostic default as the rendered value.
-        // Domain resolvers (resolveKeyInMode/resolveBoundVariableInMode) stay pure and never set this.
-        const withModeHint = (t: ResolvedToken): ResolvedToken =>
-          t.effective_mode_source === 'unverifiable'
-            ? { ...t, hint: 'mode evidence incomplete - default_value is diagnostic only; do not use it as the rendered color' }
-            : t;
-
-        // Emit a ResolvedToken OBJECT iff the resolved value is mode-dependent; otherwise
-        // return null so the legacy resolveToken (local name) / resolveSnapshot (var(--name, value)) /
-        // raw-hex precedence renders it exactly as it did before. Also classifies EVERY binding
-        // exit as tracked/untracked into modeCtxStats — an out-of-band observation only;
-        // rendering behavior is byte-identical to the earlier version.
-        const resolveTokenMode = (n: RawSceneNode, key: 'fills' | 'strokes'): ResolvedToken | null => {
-          const aliasId = aliasIdFor(n, key);
-          if (!aliasId) return null;
-          const bv = { [key]: { type: 'VARIABLE_ALIAS' as const, id: aliasId } };
-          // local (in-file): return the object ONLY when it's mode-dependent; single-mode local
-          // stays null so the legacy resolveToken name path renders it inline.
-          // Uses the exact-id stack — safe for local ids (no "/", never de-duped by library key).
-          if (idx) {
-            const local = resolveBoundVariableInMode(
-              bv, key, idx, stackFor(n), coverageComplete, exactEvidenceFor(n), modeCtxStats,
-            );
-            if (local) return local.mode_dependent ? withModeHint(local) : null;   // resolved (tracked) → don't fall through
-          }
-          // cross-library: object ONLY when mode-dependent. pinned_axis_used is read
-          // BEFORE the mode_dependent-gated discard and never copied onto the interned token.
-          const libKey = extractLibraryKey(aliasId);
-          const inMode = libKey ? deps.variableGraph?.resolveInMode?.(
-            libKey, graphStackFor(n), coverageComplete, graphEvidenceFor(n),
-          ) : undefined;
-          if (inMode) {
-            if (inMode.pinned_axis_used) modeCtxStats.pinnedAxisUsed = true;
-            if (inMode.unconfirmed_default_used) modeCtxStats.unconfirmedDefaultUsed = true;
-            if (inMode.mode_dependent) {
-              const { pinned_axis_used: _pinned, unconfirmed_default_used: _unconfirmed, ...token } = inMode;
-              return withModeHint(token);
-            }
-            return null;   // single-mode cross-lib, TRACKED → legacy resolveSnapshot (var(--name, value))
-          }
-          // Binding exists but no tracked resolver accounted for it (dangling local id, unsynced
-          // key, idx unavailable, no graph): the rendered value is Figma's raw output, so no
-          // mode_context claim is allowed for this response.
-          modeCtxStats.untrackedBinding = true;
-          return null;
-        };
 
         const { node, globalVars } = simplify(doc, { resolveToken, resolveSnapshot, resolveTokenMode, truncatedChildCounts: boundaryChildCounts });
 
@@ -807,9 +729,10 @@ export function registerGetDesignContextTool(server: McpServer, deps: ToolDeps):
         // responses in the (compact, pretty] window into a false depth-degrade / shed of screenshot-docs-globalVars,
         // even though they fit whole. There are no post-measurement additions: each return delivers EXACTLY
         // the measured object (context / noShot / noDocs / lean), so no stub reserve is needed.
+        const figmaUrl = buildFigmaUrl(parsed.value, id);
         const budget = deps.maxResultChars ?? 40000;
         const sizeOf = (n: typeof node): number =>
-          serializeForDelivery({ file: parsed.value, node: n, globalVars, ...(codeConnect ? { codeConnect } : {}), ...(componentDocs ? { components: componentDocs } : {}), ...(screenshot ? { screenshot } : {}), ...(concreteInstances ? { concrete_instances: concreteInstances } : {}), ...(resolutionHints ? { resolution_hints: resolutionHints } : {}), depth: 0, degraded: false }).length;
+          serializeForDelivery({ file: parsed.value, figma_url: figmaUrl, node: n, globalVars, ...(codeConnect ? { codeConnect } : {}), ...(componentDocs ? { components: componentDocs } : {}), ...(screenshot ? { screenshot } : {}), ...(concreteInstances ? { concrete_instances: concreteInstances } : {}), ...(resolutionHints ? { resolution_hints: resolutionHints } : {}), depth: 0, degraded: false }).length;
 
         const fit = fitToBudget(node, args.depth, budget, sizeOf, (out, count) => { out.childCount = count; });
 
@@ -852,7 +775,7 @@ export function registerGetDesignContextTool(server: McpServer, deps: ToolDeps):
 
         progress('assembling response', 95);
         const context: DesignContext = {
-          file: parsed.value, node: fit.node, globalVars,
+          file: parsed.value, figma_url: figmaUrl, node: fit.node, globalVars,
           ...(codeConnect ? { codeConnect } : {}),
           ...(componentDocs ? { components: componentDocs } : {}),
           ...(screenshot ? { screenshot } : {}),
@@ -870,16 +793,16 @@ export function registerGetDesignContextTool(server: McpServer, deps: ToolDeps):
           // node can still be marked truncated:true after shedding enrichment, and without the hint
           // here the caller would lose the pointer to it.
           if (screenshot) {
-            const noShot = { file: parsed.value, node: fit.node, globalVars, ...(codeConnect ? { codeConnect } : {}), ...(componentDocs ? { components: componentDocs } : {}), ...(concreteInstances ? { concrete_instances: concreteInstances } : {}), ...(resolutionHints ? { resolution_hints: resolutionHints } : {}), depth: fit.depth, degraded: true, ...(modeContext ? { mode_context: modeContext } : {}), ...(degradedStages.length ? { degraded_stages: degradedStages } : {}), ...(truncationHint ? { hint: truncationHint } : {}) };
+            const noShot = { file: parsed.value, figma_url: figmaUrl, node: fit.node, globalVars, ...(codeConnect ? { codeConnect } : {}), ...(componentDocs ? { components: componentDocs } : {}), ...(concreteInstances ? { concrete_instances: concreteInstances } : {}), ...(resolutionHints ? { resolution_hints: resolutionHints } : {}), depth: fit.depth, degraded: true, ...(modeContext ? { mode_context: modeContext } : {}), ...(degradedStages.length ? { degraded_stages: degradedStages } : {}), ...(truncationHint ? { hint: truncationHint } : {}) };
             if (serializeForDelivery(noShot).length <= budget) return jsonResult(noShot);
           }
           if (componentDocs) {
-            const noDocs = { file: parsed.value, node: fit.node, globalVars, ...(codeConnect ? { codeConnect } : {}), ...(concreteInstances ? { concrete_instances: concreteInstances } : {}), ...(resolutionHints ? { resolution_hints: resolutionHints } : {}), depth: fit.depth, degraded: true, ...(modeContext ? { mode_context: modeContext } : {}), ...(degradedStages.length ? { degraded_stages: degradedStages } : {}), ...(truncationHint ? { hint: truncationHint } : {}) };
+            const noDocs = { file: parsed.value, figma_url: figmaUrl, node: fit.node, globalVars, ...(codeConnect ? { codeConnect } : {}), ...(concreteInstances ? { concrete_instances: concreteInstances } : {}), ...(resolutionHints ? { resolution_hints: resolutionHints } : {}), depth: fit.depth, degraded: true, ...(modeContext ? { mode_context: modeContext } : {}), ...(degradedStages.length ? { degraded_stages: degradedStages } : {}), ...(truncationHint ? { hint: truncationHint } : {}) };
             if (serializeForDelivery(noDocs).length <= budget) return jsonResult(noDocs);
           }
-          const lean = { file: parsed.value, node: fit.node, depth: fit.depth, degraded: true, globalVars, ...(concreteInstances ? { concrete_instances: concreteInstances } : {}), ...(resolutionHints ? { resolution_hints: resolutionHints } : {}), ...(modeContext ? { mode_context: modeContext } : {}), ...(degradedStages.length ? { degraded_stages: degradedStages } : {}), ...(truncationHint ? { hint: truncationHint } : {}) };
+          const lean = { file: parsed.value, figma_url: figmaUrl, node: fit.node, depth: fit.depth, degraded: true, globalVars, ...(concreteInstances ? { concrete_instances: concreteInstances } : {}), ...(resolutionHints ? { resolution_hints: resolutionHints } : {}), ...(modeContext ? { mode_context: modeContext } : {}), ...(degradedStages.length ? { degraded_stages: degradedStages } : {}), ...(truncationHint ? { hint: truncationHint } : {}) };
           if (serializeForDelivery(lean).length <= budget) return jsonResult(lean);
-          return jsonResult({ file: parsed.value, node: fit.node, depth: fit.depth, degraded: true,
+          return jsonResult({ file: parsed.value, figma_url: figmaUrl, node: fit.node, depth: fit.depth, degraded: true,
             ...(concreteInstances ? { concrete_instances: concreteInstances } : {}),
             ...(resolutionHints ? { resolution_hints: resolutionHints } : {}),
             ...(degradedStages.length ? { degraded_stages: degradedStages } : {}),

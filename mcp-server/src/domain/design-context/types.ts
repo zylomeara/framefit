@@ -45,6 +45,7 @@ export interface ResolutionHints {
 
 export interface DesignContext {
   file: string;
+  figma_url?: string;
   node: SimplifiedNode;
   globalVars: Record<string, unknown>;
   codeConnect?: Record<string, CodeConnectSnippet>;

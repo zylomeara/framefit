@@ -183,10 +183,11 @@ describe('docs/tools mirrors the description a client is delivered', () => {
       .filter(([name, e]) => sections[name] && leadParagraph(sections[name].body) === undecorate(e.description))
       .map(([name]) => name).sort();
     expect(full).toEqual([
-      'compare_breakpoints', 'delete_comment', 'export_assets', 'find_breakpoint_variant',
-      'find_nodes', 'find_threads', 'get_code_connect_map', 'get_comments', 'get_figjam',
-      'get_libraries', 'get_metadata', 'get_node_ancestry', 'get_text_styles', 'get_view',
-      'post_comment', 'reply_to_comment', 'search_design_system', 'summarize_comments',
+      'compare_breakpoints', 'delete_comment', 'diff_breakpoints', 'export_assets',
+      'find_breakpoint_variant', 'find_nodes', 'find_threads', 'get_code_connect_map',
+      'get_comments', 'get_figjam', 'get_libraries', 'get_metadata', 'get_node_ancestry',
+      'get_text_styles', 'get_view', 'post_comment', 'reply_to_comment', 'search_design_system',
+      'summarize_comments',
     ]);
   });
 

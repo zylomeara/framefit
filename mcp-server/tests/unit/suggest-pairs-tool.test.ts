@@ -87,7 +87,7 @@ describe('suggest_pairs tool', () => {
 
     const out = JSON.parse(res.content[0].text);
     expect(out.file).toBe('abc');
-    expect(out.frame).toEqual({ id: '1:1', name: 'card', type: 'FRAME' });
+    expect(out.frame).toEqual({ id: '1:1', figma_url: 'https://www.figma.com/design/abc/?node-id=1-1', name: 'card', type: 'FRAME' });
     expect(out).toHaveProperty('pairs');
     expect(out).toHaveProperty('unmatched_figma');
     expect(out).toHaveProperty('unmatched_dom');

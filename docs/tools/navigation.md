@@ -208,6 +208,38 @@ frame by hand.
 
 ---
 
+### diff_breakpoints
+
+Compare 2 to 4 breakpoint frames (e.g. desktop/laptop/tablet/mobile) in one batch and return ONLY
+compact deltas between breakpoints: auto-layout axis (`row -> col`), `padding`, `gap`, alignment,
+size (`width`/`minW`/`maxW`), typography (`fontSize`/`lineHeightPx`/`fontWeight`/`textAlign`),
+component/variant swaps, and visibility changes. Matches corresponding nodes across frames by name,
+structure, component identity, and text, and includes canonical `figma_url` links on every changed
+node. Defaults to `include_variables:false` so callers skip the Figma variables stage unless token
+deltas are needed.
+
+**Parameters**
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `file` | string, **required** | Figma file URL or raw key |
+| `node_ids` | string[], **required** | Breakpoint frame node ids to compare (e.g. desktop/laptop/tablet/mobile), 2 to 4 per call. Fetched in one batch. |
+| `depth` | integer 1-8 (default 5) | Subtree depth fetched and compared per breakpoint frame. |
+| `include_variables` | boolean (default `false`) | Resolve bound color variables to include token deltas across breakpoints (default `false` - skips the variables stage for fast layout/typography diffing). |
+| `figma_token` | string | Override Figma PAT |
+
+**Example**
+
+```json
+{
+  "file": "https://www.figma.com/design/AbCdEf012345/Product-Page",
+  "node_ids": ["12:340", "12:400", "12:460"],
+  "depth": 5
+}
+```
+
+---
+
 ### get_screenshot
 
 Render a Figma node to an image. Default `return=url` gives a short-lived signed URL plus pixel
@@ -400,6 +432,7 @@ Response (empty component continuation excerpt):
 | `node_id` | string, **required** | The node to extract design context for (a frame/component/instance) |
 | `depth` | integer 1–8 (default 4) | Subtree depth to extract. When the result exceeds the size budget the server auto-reduces depth (down to 1) instead of refusing; check `degraded`/`depth` in the response. |
 | `include_component_docs` | boolean (default `true`) | Include human-authored component descriptions/documentation links as a deduped `components` map keyed by component id. Set `false` to shrink output. |
+| `include_variables` | boolean (default `true`) | Resolve bound variables and ancestor variable modes. Set `false` to skip variables, library-graph alias lookup, and ancestor-mode discovery when only geometry/typography are needed. |
 | `include_screenshot` | boolean (default `false`) | When `true`, also attach a short-lived signed PNG `screenshot` URL of the node for visual context (token-light - a URL string, never inline base64). Use `get_screenshot` for inline/SVG/scale control. |
 | `screenshot_scale` | number 0.25–4 (default 2) | Raster scale for the `include_screenshot` PNG. |
 | `figma_token` | string | Override Figma PAT |

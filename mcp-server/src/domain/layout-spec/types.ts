@@ -324,6 +324,7 @@ export interface PairCoverage { measured: string[]; skipped: { dim: string; reas
 
 export interface PairResult {
   node_id: string;
+  figma_url?: string;
   label?: string;
   selector?: string;
   rows: DiffRow[];

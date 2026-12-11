@@ -16,6 +16,7 @@ import { registerWriteCommentsTools } from './write-comments-tools.js';
 import { registerFindNodesTool } from './find-nodes-tool.js';
 import { registerGetTextStylesTool } from './get-text-styles-tool.js';
 import { registerCompareBreakpointsTool } from './compare-breakpoints-tool.js';
+import { registerDiffBreakpointsTool } from './diff-breakpoints-tool.js';
 import { registerGetReviewBoardTool } from './get-review-board-tool.js';
 import { registerGetPinDetailTool } from './get-pin-detail-tool.js';
 import { registerGetLayoutSpecTool } from './get-layout-spec-tool.js';
@@ -34,6 +35,7 @@ export function registerAllTools(server: McpServer, deps: ToolDeps): void {
   registerFindNodesTool(server, deps);
   registerGetTextStylesTool(server, deps);
   registerCompareBreakpointsTool(server, deps);
+  registerDiffBreakpointsTool(server, deps);
   registerGetLayoutSpecTool(server, deps);
   registerGetViewTool(server, deps);
   registerSuggestPairsTool(server, deps);

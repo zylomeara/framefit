@@ -3,7 +3,11 @@ import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { ToolDeps } from './get-comments-tool.js';
 import { runTool, textResult } from './shared-error-handler.js';
 import { parseFileKey } from '../../../domain/parse-file-key.js';
-import { normalizeCompoundNodeId, normalizeScopedResponseRoot, COMPOUND_NODE_ID_RE } from '../../../domain/node-id.js';
+import {
+  normalizeCompoundNodeId, normalizeScopedResponseRoot, COMPOUND_NODE_ID_RE,
+  buildFigmaUrl, isCompoundInstanceId, compoundOuterInstanceId,
+  findNodesResponseEntry, findCompoundDescendant,
+} from '../../../domain/node-id.js';
 import { buildLayoutSpec, budgetFor, collectLeafTexts } from '../../../domain/layout-spec/projector.js';
 import { buildHydrationReceipt, type HydrationReceipt } from '../../../domain/layout-spec/frame-receipt.js';
 import { buildVariableIndex, type VariableIndex } from '../../../domain/variables.js';
@@ -44,6 +48,9 @@ const InputSchema = {
       '(id/name/path/text_snippet/typography) under each node_id - one call to enumerate typography ' +
       'for pair-building/inspection, no manual frame->children->text drill. Respects max_depth; ' +
       'text_leaves_truncated flags leaves beyond the depth cut (raise max_depth to reach them).'),
+  include_variables: z.boolean().default(true)
+    .describe('Resolve bound color variables and ancestor variable modes (default true). Set false to skip ' +
+      'the variables and ancestor-mode stages when only geometry/typography are needed, avoiding latency on large files.'),
   figma_token: z.string().min(1).optional().describe('Override Figma PAT'),
 };
 
@@ -75,20 +82,138 @@ export function registerGetLayoutSpecTool(server: McpServer, deps: ToolDeps): vo
 
         const maxDepth = args.max_depth;
         const reqDepth = maxDepth ?? 4;
-        // Frame hydration: hold the deepest raw per id-set, re-slice ≤ heldDepth for free (bypasses
+        const includeVariables = args.include_variables !== false;
+        // Frame hydration: hold the deepest raw per id-set, re-slice <= heldDepth for free (bypasses
         // nodeCache). effectiveMaxDepth == reqDepth unless a deep-fetch abort clamped it (backoff).
         const frameRes = await api.getFrameRaw(parsed.value, ids, reqDepth);
         const res = frameRes.raw;
         const coreVersion = typeof res.version === 'string' && res.version.length > 0 ? res.version : undefined;
-        // Ancestors are attached to these roots below, so a response root that is not the requested
-        // node is refused here rather than projected under the requested id.
-        const roots = ids.map((id) => normalizeScopedResponseRoot(res.nodes[id]?.document, id));
         const effDepth = frameRes.effectiveMaxDepth;
+
+        type NodesEntry = NonNullable<(typeof res.nodes)[string]>;
+        interface ResolvedSlot {
+          entry?: NodesEntry;
+          root?: RawSceneNode;
+          effDepth: number;
+          frameForReceipt: typeof frameRes;
+          inlineAncestors: RawSceneNode[];
+          ancestryTargetId: string;
+          resolvedViaParent?: string;
+          parentChecked?: string;
+          fallbackNote?: string;
+        }
+
+        // First pass: direct lookup (including I/no-I normalized response keys).
+        const slots: ResolvedSlot[] = ids.map((id) => {
+          const found = findNodesResponseEntry(res.nodes, id);
+          const root = normalizeScopedResponseRoot(found?.document, id);
+          return {
+            entry: found ?? undefined,
+            root,
+            effDepth,
+            frameForReceipt: frameRes,
+            inlineAncestors: [],
+            ancestryTargetId: id,
+          };
+        });
+
+        // Second pass (deterministic compound-instance fallback): Figma's /nodes endpoint can
+        // return null/absent for an inner instance child id ("I<outer>;<inner>") even though its
+        // outer instance ("<outer>") resolves cleanly and contains that exact compound descendant.
+        // First reuse any outer instance already present in the primary batch with enough depth;
+        // otherwise batch-fetch the missing outer instance(s) once at a deeper bounded depth.
+        const missingCompoundIndices: number[] = [];
+        const outerIdsNeeded = new Set<string>();
+        for (let i = 0; i < ids.length; i++) {
+          const id = ids[i];
+          if (slots[i].entry?.document || !isCompoundInstanceId(id)) continue;
+          const outerId = compoundOuterInstanceId(id);
+          if (!outerId) continue;
+
+          // Try an already-fetched outer instance from the primary batch first.
+          const existingOuter = findNodesResponseEntry(res.nodes, outerId);
+          if (existingOuter?.document) {
+            const hit = findCompoundDescendant(existingOuter.document, id);
+            if (hit && hit.depth + reqDepth + 1 <= frameRes.heldDepth) {
+              const normalized = normalizeScopedResponseRoot(hit.node, id);
+              if (normalized) {
+                slots[i] = {
+                  entry: { ...existingOuter, document: normalized },
+                  root: normalized,
+                  effDepth: Math.max(1, Math.min(effDepth, frameRes.heldDepth - hit.depth - 1)),
+                  frameForReceipt: frameRes,
+                  inlineAncestors: hit.ancestors,
+                  ancestryTargetId: outerId,
+                  resolvedViaParent: outerId,
+                };
+                continue;
+              }
+            }
+          }
+          missingCompoundIndices.push(i);
+          outerIdsNeeded.add(outerId);
+        }
+
+        if (missingCompoundIndices.length > 0 && outerIdsNeeded.size > 0) {
+          const outerList = [...outerIdsNeeded];
+          const fallbackReqDepth = Math.min(8, reqDepth + 4);
+          let fallbackRes: typeof frameRes | undefined;
+          let fallbackErr: string | undefined;
+          try {
+            fallbackRes = await api.getFrameRaw(parsed.value, outerList, fallbackReqDepth);
+          } catch (err) {
+            if (err instanceof FigmaApiError && err.kind === 'rate_limited') throw err;
+            if (err instanceof FigmaApiError && err.kind === 'too_large' && fallbackReqDepth > reqDepth) {
+              try {
+                fallbackRes = await api.getFrameRaw(parsed.value, outerList, reqDepth);
+              } catch (retryErr) {
+                if (retryErr instanceof FigmaApiError && retryErr.kind === 'rate_limited') throw retryErr;
+                fallbackErr = (retryErr as Error).message;
+                deps.logger.info({ err: fallbackErr }, 'layout_spec.compound_parent_fallback_unavailable');
+              }
+            } else {
+              fallbackErr = (err as Error).message;
+              deps.logger.info({ err: fallbackErr }, 'layout_spec.compound_parent_fallback_unavailable');
+            }
+          }
+
+          for (const idx of missingCompoundIndices) {
+            const id = ids[idx];
+            const outerId = compoundOuterInstanceId(id)!;
+            const parentEntry = fallbackRes ? findNodesResponseEntry(fallbackRes.raw.nodes, outerId) : undefined;
+            if (parentEntry?.document && fallbackRes) {
+              const hit = findCompoundDescendant(parentEntry.document, id);
+              if (hit) {
+                const normalized = normalizeScopedResponseRoot(hit.node, id);
+                if (normalized) {
+                  slots[idx] = {
+                    entry: { ...parentEntry, document: normalized },
+                    root: normalized,
+                    effDepth: Math.max(1, Math.min(effDepth, fallbackRes.heldDepth - hit.depth - 1)),
+                    frameForReceipt: fallbackRes,
+                    inlineAncestors: hit.ancestors,
+                    ancestryTargetId: outerId,
+                    resolvedViaParent: outerId,
+                  };
+                  continue;
+                }
+              }
+              slots[idx].parentChecked = outerId;
+              slots[idx].fallbackNote = `compound instance child was not found inside parent instance ${outerId} (within depth ${fallbackRes.heldDepth})`;
+            } else if (fallbackErr) {
+              slots[idx].parentChecked = outerId;
+              slots[idx].fallbackNote = `parent instance ${outerId} fallback failed: ${fallbackErr}`;
+            }
+          }
+        }
+
+        const roots = slots.map((s) => s.root);
         const hydration: Array<HydrationReceipt | undefined> = new Array(ids.length);
 
         // Mode-aware token names for bound colors — the SAME resolver compare_node_to_dom uses
         // (color-token-resolver.ts), with three deliberate differences on this hot navigation path:
-        // (1) demand gate first — a batch that binds no colour pays nothing at all;
+        // (1) demand gate first — a batch that binds no colour (or opts out via include_variables:false)
+        //     pays nothing at all;
         // (2) the variables fetch is ALWAYS capped (compare caps MT-only): a bounded miss with a
         //     degraded_stages receipt beats a measured ~90s stall, and the caller still has
         //     fillBoundVar + this receipt to tell "not bound" from "bound, fetch degraded";
@@ -101,7 +226,7 @@ export function registerGetLayoutSpecTool(server: McpServer, deps: ToolDeps): vo
         > = [];
         let variableIndex: VariableIndex | undefined;
         let snapHits: Map<string, { value: unknown; name?: string }> | undefined;
-        const anyBindsColor = roots.some((doc) => doc !== undefined && hasBoundPaintColor(doc));
+        const anyBindsColor = includeVariables && roots.some((doc) => doc !== undefined && hasBoundPaintColor(doc));
         if (anyBindsColor) {
           await deps.variableGraph?.ensureReady?.();
           const variablesStartedAt = Date.now();
@@ -124,11 +249,15 @@ export function registerGetLayoutSpecTool(server: McpServer, deps: ToolDeps): vo
         // Same demand gate as compare: the local index needs any bound colour, the index-less
         // graph/snapshot fallback can only use an external (published-key) one.
         const graphOrSnapshotAvailable = deps.variableGraph !== undefined || deps.variableSnapshot !== undefined;
-        const modeIdsNeeded = ids.filter((_, i) => {
-          const doc = roots[i];
-          return doc !== undefined && ((variableIndex !== undefined && hasBoundPaintColor(doc))
-            || (variableIndex === undefined && graphOrSnapshotAvailable && hasExternalBoundPaintColor(doc)));
-        });
+        const modeIdsNeeded = includeVariables
+          ? slots.flatMap((slot) => {
+              const doc = slot.root;
+              return doc !== undefined && ((variableIndex !== undefined && hasBoundPaintColor(doc))
+                || (variableIndex === undefined && graphOrSnapshotAvailable && hasExternalBoundPaintColor(doc)))
+                ? [slot.ancestryTargetId]
+                : [];
+            })
+          : [];
         let ancestry = new Map<string, AncestorDiscovery>();
         if (modeIdsNeeded.length > 0) {
           const startedAt = Date.now();
@@ -147,32 +276,60 @@ export function registerGetLayoutSpecTool(server: McpServer, deps: ToolDeps): vo
           [...ancestry].find(([key]) => sceneIdEquals(key, id))?.[1];
 
         const specs = await Promise.all(ids.map(async (id, index) => {
-          const found = res.nodes[id];
-          if (!found?.document) return { node_id: id, error: 'not found' };
-          const root = roots[index];
+          const slot = slots[index];
+          const found = slot.entry;
+          if (!found?.document) {
+            return {
+              node_id: id,
+              error: 'not found',
+              ...(slot.parentChecked ? { parent_checked: slot.parentChecked } : {}),
+              ...(slot.fallbackNote ? { note: slot.fallbackNote } : {}),
+            };
+          }
+          const root = slot.root;
           if (!root) return { node_id: id, error: 'malformed scoped root' };
           const entry = { ...found, document: root };
           const setNames = await buildSetNames(api, entry, deps.logger);
-          const subtreeChains = collectSubtreeChains(entry.document);
-          const discovered = ancestryFor(id);
-          const ancestorNodes = discovered?.nodesRootToParent ?? [];
-          const fullChainFor = (n: RawSceneNode): RawSceneNode[] => [...ancestorNodes, ...(subtreeChains.get(n.id) ?? [n])];
-          const resolveColorToken = makeColorTokenResolver({
-            variableIndex, snapHits, variableGraph: deps.variableGraph,
-            stackFor: (n: RawSceneNode) => modeIds(buildExactModeEvidence(fullChainFor(n), n.id)),
-            graphStackFor: (n: RawSceneNode) => modeIds(buildGraphModeEvidence(fullChainFor(n), n.id)),
-            exactEvidenceFor: (n: RawSceneNode) => buildExactModeEvidence(fullChainFor(n), n.id),
-            graphEvidenceFor: (n: RawSceneNode) => buildGraphModeEvidence(fullChainFor(n), n.id),
-            coverageComplete: discovered?.coverageComplete ?? false,
-            omitAllModes: true,        // all_modes is compare's confirm payload, not navigation data
-          });
-          const built = buildLayoutSpec(entry.document, { components: entry.components, setNames, resolveColorToken, styleNames: (sid: string) => entry.styles?.[sid]?.name }, { maxDepth: effDepth });
+          const resolveColorToken = includeVariables
+            ? (() => {
+                const subtreeChains = collectSubtreeChains(entry.document);
+                const discovered = ancestryFor(slot.ancestryTargetId);
+                const ancestorNodes = [...(discovered?.nodesRootToParent ?? []), ...slot.inlineAncestors];
+                const fullChainFor = (n: RawSceneNode): RawSceneNode[] => [...ancestorNodes, ...(subtreeChains.get(n.id) ?? [n])];
+                return makeColorTokenResolver({
+                  variableIndex, snapHits, variableGraph: deps.variableGraph,
+                  stackFor: (n: RawSceneNode) => modeIds(buildExactModeEvidence(fullChainFor(n), n.id)),
+                  graphStackFor: (n: RawSceneNode) => modeIds(buildGraphModeEvidence(fullChainFor(n), n.id)),
+                  exactEvidenceFor: (n: RawSceneNode) => buildExactModeEvidence(fullChainFor(n), n.id),
+                  graphEvidenceFor: (n: RawSceneNode) => buildGraphModeEvidence(fullChainFor(n), n.id),
+                  coverageComplete: discovered?.coverageComplete ?? false,
+                  omitAllModes: true,        // all_modes is compare's confirm payload, not navigation data
+                });
+              })()
+            : undefined;
+          const built = buildLayoutSpec(
+            entry.document,
+            { components: entry.components, setNames, ...(resolveColorToken ? { resolveColorToken } : {}), styleNames: (sid: string) => entry.styles?.[sid]?.name },
+            { maxDepth: slot.effDepth },
+          );
+          const figmaUrl = buildFigmaUrl(parsed.value, id);
           if (args.text_leaves) {
             const { leaves, truncated } = collectLeafTexts(built);
-            return { node_id: id, text_leaves: leaves, ...(truncated ? { text_leaves_truncated: true } : {}) };
+            return {
+              node_id: id,
+              figma_url: figmaUrl,
+              ...(slot.resolvedViaParent ? { resolved_via_parent: slot.resolvedViaParent } : {}),
+              text_leaves: leaves,
+              ...(truncated ? { text_leaves_truncated: true } : {}),
+            };
           }
-          hydration[index] = buildHydrationReceipt(id, built, frameRes);
-          return { node_id: id, spec: built };
+          hydration[index] = buildHydrationReceipt(id, built, slot.frameForReceipt);
+          return {
+            node_id: id,
+            figma_url: figmaUrl,
+            ...(slot.resolvedViaParent ? { resolved_via_parent: slot.resolvedViaParent } : {}),
+            spec: built,
+          };
         }));
 
         // (a') mint-meta: every successful node's rect.w (rounded, deduped)
@@ -181,7 +338,7 @@ export function registerGetLayoutSpecTool(server: McpServer, deps: ToolDeps): vo
         // browser's innerWidth is a guaranteed reflow vs all of them. Error/text_leaves entries carry
         // no `.spec` and don't contribute; an all-error batch yields widths:[] → meta stays undefined
         // (no hint to give, not an empty-array hint).
-        const widths = [...new Set(specs.flatMap((r) => r.spec?.rect ? [Math.round(r.spec.rect.w)] : []))];
+        const widths = [...new Set(specs.flatMap((r) => ('spec' in r && r.spec?.rect ? [Math.round(r.spec.rect.w)] : [])))];
 
         // Multi-use upload_url: minted only when the caller asked for the extractor AND the
         // server is wired for the browser-direct upload flow (snapshotStore + a public base URL

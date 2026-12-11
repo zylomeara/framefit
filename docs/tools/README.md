@@ -1,6 +1,6 @@
 # Tool reference
 
-The server exposes **27 tools** over MCP. Every description below is taken from the live
+The server exposes **28 tools** over MCP. Every description below is taken from the live
 `tools/list` output - the same text an MCP client sees. Tools are grouped into four pages:
 
 - [Design QA](design-qa.md) - deterministic Figma <-> DOM verification
@@ -31,6 +31,7 @@ fix plan), see the [Design QA tutorial](../design-qa-tutorial.md).
 | [`get_node_ancestry`](navigation.md#get_node_ancestry) | Breadcrumbs from a node up to its page; partial results add a confirmed prefix and one bounded `find_nodes` continuation. |
 | [`get_text_styles`](navigation.md#get_text_styles) | Extract only the typography of a node's subtree - fast spec verification without the full design tree. |
 | [`compare_breakpoints`](navigation.md#compare_breakpoints) | Compare one element's typography across several breakpoint frames in a single call. |
+| [`diff_breakpoints`](navigation.md#diff_breakpoints) | Compare 2 to 4 breakpoint frames in one batch and return only compact layout, size, typography, component/variant, and visibility deltas with `figma_url` links. |
 | [`get_screenshot`](navigation.md#get_screenshot) | Render a node as URL/inline/preview/focus and optionally sample an evidenced PNG color probe from the main raster. |
 | [`export_assets`](navigation.md#export_assets) | Export Figma nodes as rendered images (PNG/SVG/JPG) and return signed URLs, optionally with original source images. |
 | [`get_design_context`](navigation.md#get_design_context) | Code-oriented node extraction with explicit mode evidence; empty component definitions add concrete rendered-instance candidates and one continuation. |
@@ -61,14 +62,14 @@ fix plan), see the [Design QA tutorial](../design-qa-tutorial.md).
 ## Conventions
 
 - `file` accepts a full Figma URL (`https://www.figma.com/design/<key>/...`) or the raw file key.
-- Node ids use Figma's `12:345` form. Fourteen parameters also accept the compound nested-instance
+- Node ids use Figma's `12:345` form. Fifteen parameters also accept the compound nested-instance
   form `I12:345;67:890`: `get_layout_spec.node_ids[]`, `get_view.node_id`,
   `suggest_pairs.frame_node_id`, `compare_node_to_dom.pairs[].node_id`,
   `compare_node_to_dom.frame_node_id`, `compare_node_to_dom.exclude_regions[]`,
   `get_node_ancestry.node_id`, `get_code_connect_map.node_ids[]`,
   `get_screenshot.node_id`, `get_metadata.node_id`, `get_design_context.node_id`,
-  `find_nodes.node_id`, `get_text_styles.node_id` and
-  `get_variables.node_id`. Every other node-id parameter is pinned to `^\d+[:\-]\d+$`
+  `find_nodes.node_id`, `get_text_styles.node_id`, `get_variables.node_id` and
+  `diff_breakpoints.node_ids[]`. Every other node-id parameter is pinned to `^\d+[:\-]\d+$`
   and rejects the compound form with MCP error `-32602`.
 - `get_screenshot.probe.expected` is not a node id: it uses the separate six- or eight-digit hex
   pattern `^#[0-9a-fA-F]{6}(?:[0-9a-fA-F]{2})?$`.
@@ -76,9 +77,9 @@ fix plan), see the [Design QA tutorial](../design-qa-tutorial.md).
   at all. The tool body refuses a malformed id with the server's own message (before any Figma
   call); the nested-instance form is accepted there too.
 - `figma_token` overrides the Figma personal access token for a single call; otherwise the
-  server-configured token is used. It is declared by 23 of the 27 tools -- every read tool except
+  server-configured token is used. It is declared by 24 of the 28 tools -- every read tool except
   `compare_dom_to_dom`, which makes zero Figma calls and takes no token at all -- and by none of
-  the three write tools (`post_comment`, `reply_to_comment`, `delete_comment`). All 27 declare
+  the three write tools (`post_comment`, `reply_to_comment`, `delete_comment`). All 28 declare
   `additionalProperties: false`, so passing it to a tool that does not take it is a schema error,
   not a silent no-op.
 - Code fences: a request example is tagged `json` and a response example `jsonc`, which is what

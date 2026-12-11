@@ -66,7 +66,12 @@ describe('find_breakpoint_variant tool', () => {
     expect(desktopHit.isBestMatch).toBe(true);
     expect(other.content.every((c: any) => !c.isBestMatch)).toBe(true);
 
-    expect(out.match).toEqual({ node_id: 'c2:1', w: 420, variant_node_id: 'v2:1' });
+    expect(out.match).toEqual({
+      node_id: 'c2:1',
+      figma_url: 'https://www.figma.com/design/abc/?node-id=c2-1',
+      w: 420,
+      variant_node_id: 'v2:1',
+    });
     expect(api.getDocumentRaw).toHaveBeenCalledWith('abc', 2); // depth-2 SKELETON (v2: per-container deepening replaced the depth-3 whole-doc walk)
     expect(api.getNodesRaw).toHaveBeenCalledWith('abc', ['s1:1'], 3); // the per-container deep fetch
     expect(api.getNodesRaw).toHaveBeenCalledWith('abc', ['v1:1', 'v2:1'], 2);
@@ -82,7 +87,12 @@ describe('find_breakpoint_variant tool', () => {
     // v2 (post-wave): ONE scoped fetch at depth 4 - the drill-down remedy stays the cheapest
     // path in the tool and reaches one level deeper than main's depth-3 anchored walk.
     expect(api.getNodesRaw).toHaveBeenCalledWith('abc', ['s1:1'], 4);
-    expect(out.match).toEqual({ node_id: 'c2:1', w: 420, variant_node_id: 'v2:1' });
+    expect(out.match).toEqual({
+      node_id: 'c2:1',
+      figma_url: 'https://www.figma.com/design/abc/?node-id=c2-1',
+      w: 420,
+      variant_node_id: 'v2:1',
+    });
   });
 
   it('returns match:null with an honest note when no content width is within tolerance', async () => {

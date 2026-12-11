@@ -3,7 +3,7 @@ import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { ToolDeps } from './get-comments-tool.js';
 import { runTool, textResult } from './shared-error-handler.js';
 import { parseFileKey } from '../../../domain/parse-file-key.js';
-import { normalizeCompoundNodeId, COMPOUND_NODE_ID_RE } from '../../../domain/node-id.js';
+import { normalizeCompoundNodeId, COMPOUND_NODE_ID_RE, buildFigmaUrl } from '../../../domain/node-id.js';
 import { findNodes, overridePreview } from '../../../domain/find-nodes.js';
 import type { NodeMatch } from '../../../domain/find-nodes.js';
 import { clampToBudget, responseTooLargeResult } from './response-budget.js';
@@ -114,6 +114,7 @@ export function registerFindNodesTool(server: McpServer, deps: ToolDeps): void {
         const buildRow = (m: NodeMatch<RawSceneNode>, path: string): Record<string, unknown> => {
           const row: Record<string, unknown> = {
             node_id: m.node.id,
+            figma_url: buildFigmaUrl(parsed.value, m.node.id),
             name: m.node.name,
             type: m.node.type,
             path,

@@ -4,7 +4,7 @@ import type { ToolDeps } from './get-comments-tool.js';
 import { runTool, textResult } from './shared-error-handler.js';
 import { serializeForDelivery } from './serialize.js';
 import { parseFileKey } from '../../../domain/parse-file-key.js';
-import { normalizeCompoundNodeId, normalizeScopedResponseRoot, COMPOUND_NODE_ID_RE } from '../../../domain/node-id.js';
+import { normalizeCompoundNodeId, normalizeScopedResponseRoot, COMPOUND_NODE_ID_RE, buildFigmaUrl } from '../../../domain/node-id.js';
 import { buildLayoutSpec, ENUM_CAPS, anyTruncatedSpec } from '../../../domain/layout-spec/projector.js';
 import { diffPair, summarize, widthNoiseTolerance, deriveCoverage, condenseBulkPass, dimensionOf, NOT_COVERED_BY_TOOL } from '../../../domain/layout-spec/diff.js';
 import { renderReport } from '../../../domain/layout-spec/report.js';
@@ -409,7 +409,7 @@ export function registerCompareNodeToDomTool(server: McpServer, deps: ToolDeps):
         type PreparedPair = {
           domSnap?: DomSnapshot;
           selector?: string;
-          base: { node_id: string; label?: string; selector?: string };
+          base: { node_id: string; figma_url: string; label?: string; selector?: string };
           earlyRows?: DiffRow[];
           modeEligible: boolean;
         };
@@ -426,7 +426,7 @@ export function registerCompareNodeToDomTool(server: McpServer, deps: ToolDeps):
           }
           const domSnap = (p.dom as DomSnapshot | undefined) ?? (resolvedSnapshot as DomSnapshot | undefined);
           const selector = p.dom_ref?.selector ?? (domSnap as { selector?: string } | undefined)?.selector;
-          const base = { node_id: pairIds[i], ...(p.label ? { label: p.label } : {}), ...(selector ? { selector } : {}) };
+          const base = { node_id: pairIds[i], figma_url: buildFigmaUrl(parsed.value, pairIds[i]), ...(p.label ? { label: p.label } : {}), ...(selector ? { selector } : {}) };
           let earlyRows: DiffRow[] | undefined;
           if (resolveErrorNote) earlyRows = [{ prop: 'snapshot_ref', status: 'warn', note: resolveErrorNote }];
           else if (!res.nodes[pairIds[i]]?.document) {
@@ -858,7 +858,7 @@ export function registerCompareNodeToDomTool(server: McpServer, deps: ToolDeps):
         }));
 
         const budget = deps.maxResultChars ?? 40000;
-        const frame = frameId ? { node_id: frameId, ...(frameWidth !== undefined ? { width: frameWidth } : {}) } : undefined;
+        const frame = frameId ? { node_id: frameId, figma_url: buildFigmaUrl(parsed.value, frameId), ...(frameWidth !== undefined ? { width: frameWidth } : {}) } : undefined;
         const depthLevels = effDepth;
 
         const verification = buildVerification(results, {

@@ -597,7 +597,7 @@ describe('the populations this freeze is written against', () => {
     // only its union declaration is blanked - so a kind constant parked beside the type is an
     // unclassified site and fails here.
     expect(SITES.unclassified, 'unrecognised kind-literal sites - classify them or the map lies').toEqual([]);
-    expect(SITES.files, 'files mentioning FigmaApiError').toBe(20); // Includes the comment metadata resolver.
+    expect(SITES.files, 'files mentioning FigmaApiError').toBe(21); // Includes diff_breakpoints and the comment metadata resolver.
   });
 
   it('the producer population is frozen: a NEW producer has to be added to the table above', () => {
@@ -660,14 +660,15 @@ describe('the populations this freeze is written against', () => {
       'adapters/driven/figma-rest.ts': ['too_large', 'unknown_4xx', 'network'],
       'adapters/driving/tools/compare-node-to-dom-tool.ts':
         ['rate_limited', 'unknown_4xx', 'rate_limited', 'rate_limited', 'rate_limited'],
+      'adapters/driving/tools/diff-breakpoints-tool.ts': ['rate_limited', 'rate_limited', 'rate_limited'],
       // feedback item 10: the container walk mirrors find_nodes' contract (auth/forbidden
       // rethrow, rate_limited stops the loop keeping the partial), and the content fetch
       // degrades on everything except the dead-token pair.
       'adapters/driving/tools/find-breakpoint-variant-tool.ts': ['auth', 'forbidden', 'rate_limited', 'auth', 'forbidden', 'rate_limited'], // wave fix: content-stage 429 rethrows (back-off), never a buried note
       'adapters/driving/tools/find-nodes-tool.ts': ['auth', 'forbidden', 'rate_limited'],
-      // token-parity line: the variables fetch + snapshot prefetch mirror compare's contract —
-      // rate_limited rethrows (agent backs off), anything else degrades to degraded_stages.
-      'adapters/driving/tools/get-layout-spec-tool.ts': ['rate_limited', 'rate_limited'],
+      // token-parity line: the variables fetch + snapshot prefetch + compound-parent fallback mirror compare's contract —
+      // rate_limited rethrows (agent backs off), too_large retries shallower, anything else degrades cleanly.
+      'adapters/driving/tools/get-layout-spec-tool.ts': ['rate_limited', 'too_large', 'rate_limited', 'rate_limited', 'rate_limited'],
       'adapters/driving/tools/get-code-connect-map-tool.ts': ['rate_limited'],
       'adapters/driving/tools/get-design-context-tool.ts': [
         'network', 'too_large', 'unknown_4xx', 'rate_limited', 'rate_limited', 'network',
@@ -690,7 +691,7 @@ describe('the populations this freeze is written against', () => {
       'application/resolve-anchors.ts': ['too_large', 'unknown_4xx'],
       'domain/consumed-libraries.ts': ['rate_limited'],
     });
-    expect(SITES.branches.length, '61 branch sites across 17 files').toBe(61); // Includes bounded comment and mode projection recovery.
+    expect(SITES.branches.length, '67 branch sites across 18 files').toBe(67); // Includes diff_breakpoints and compound-parent fallback.
     // The one kind nothing branches on today. Stated rather than left implicit: a reader comparing
     // the two tables above would otherwise read the gap as a scanner bug.
     expect(consumersOf('not_found'), "nothing branches on 'not_found' - it reaches the reader as "

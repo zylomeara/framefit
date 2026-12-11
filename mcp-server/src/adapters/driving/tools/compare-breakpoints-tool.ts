@@ -3,7 +3,7 @@ import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { ToolDeps } from './get-comments-tool.js';
 import { runTool, jsonResult } from './shared-error-handler.js';
 import { parseFileKey } from '../../../domain/parse-file-key.js';
-import { normalizeNodeId, NODE_ID_RE } from '../../../domain/node-id.js';
+import { normalizeNodeId, NODE_ID_RE, buildFigmaUrl } from '../../../domain/node-id.js';
 import { simplify } from '../../../domain/design-context/simplify.js';
 import { styleForName } from '../../../domain/text-styles.js';
 
@@ -40,7 +40,7 @@ export function registerCompareBreakpointsTool(server: McpServer, deps: ToolDeps
           if (!doc) return { frame_node_id: id, error: 'not found' };
           const { node, globalVars } = simplify(doc);
           const hit = styleForName(node, globalVars, args.name, { fuzzy: args.fuzzy, includeColor: args.include_color });
-          const base: Record<string, unknown> = { frame_node_id: id, frame_name: doc.name };
+          const base: Record<string, unknown> = { frame_node_id: id, frame_name: doc.name, figma_url: buildFigmaUrl(parsed.value, hit ? hit.node_id : id) };
           if (node.size) base.width = node.size.w;
           if (hit) {
             base.node_id = hit.node_id;

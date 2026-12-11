@@ -80,7 +80,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 // Repo layout: <root>/docs/tools/*.md and <root>/mcp-server/tests/unit/<this file>.
 const REPO_ROOT = path.resolve(__dirname, '..', '..', '..');
 const DOCS_TOOLS_DIR = path.join(REPO_ROOT, 'docs', 'tools');
-const TOOL_COUNT = 27;
+const TOOL_COUNT = 28;
 
 // =================================================================================================
 // THE MECHANISM -- exported, because docs-response-examples.test.ts instantiates it over the
@@ -414,8 +414,8 @@ describe('Gate 5 reads a capture that is pinned against drift', () => {
       }
     }
     expect(census).toEqual({
-      minLength: 77, maxLength: 3, pattern: 25, enum: 19, // screenshot probe adds expected hex + space enum
-      minimum: 86, maximum: 38, minItems: 6, maxItems: 13, // screenshot probe adds x/y/radius/tolerance bounds
+      minLength: 79, maxLength: 3, pattern: 26, enum: 19, // diff_breakpoints adds file/figma_token minLength + node_ids[] compound pattern
+      minimum: 87, maximum: 39, minItems: 7, maxItems: 14, // diff_breakpoints adds depth 1..8 and node_ids 2..4
       // 64 -> 68: reservedGutter + reservedGutterLeft are min(0) and sit at the ROOT of the DOM
       // schema only, so each lands once per tool
       // maxItems 9 -> 10: exclude_regions caps at 50 ids per call
@@ -455,7 +455,7 @@ describe('Gate 5A1: every array cap a caller can hit is stated in its parameter 
       label: 'array caps stated in a `**Parameters**` Description cell (top-level parameters only)',
       codeSide: new Set(documented.map((n) => n.key)),
       proseSide,
-      expectedCodeSize: 7, // 5 -> 6: exclude_regions (max 50); 6 -> 7: compare_dom_to_dom.pairs (max 10)
+      expectedCodeSize: 8, // 5 -> 6: exclude_regions (max 50); 6 -> 7: compare_dom_to_dom.pairs (max 10); 7 -> 8: diff_breakpoints.node_ids (2..4)
     });
   });
 
@@ -498,7 +498,7 @@ describe('Gate 5A1: every array cap a caller can hit is stated in its parameter 
       }
     }
     expect(wrong).toEqual([]);
-    expect(checked, 'no cell was value-checked, so this row asserted nothing').toBe(7); // 5 -> 6: exclude_regions; 6 -> 7: compare_dom_to_dom.pairs
+    expect(checked, 'no cell was value-checked, so this row asserted nothing').toBe(8); // 5 -> 6: exclude_regions; 6 -> 7: compare_dom_to_dom.pairs; 7 -> 8: diff_breakpoints.node_ids
   });
 
   it('accounts for every array cap in the payload, so none hides in the excluded bucket', async () => {
@@ -522,7 +522,7 @@ describe('Gate 5A1: every array cap a caller can hit is stated in its parameter 
       documented.length + ARRAY_BOUNDS_NOT_IN_PARAMETER_TABLES.length,
       'documented + declared-excluded no longer covers every array-bounded node in the payload',
     ).toBe(deep.length);
-    expect(deep.length, 'the full walk found no array-bounded node at all').toBe(13); // 9 -> 10: exclude_regions; 10 -> 13: compare_dom_to_dom (pairs + the once-seen embedded children caps)
+    expect(deep.length, 'the full walk found no array-bounded node at all').toBe(14); // 9 -> 10: exclude_regions; 10 -> 13: compare_dom_to_dom; 13 -> 14: diff_breakpoints.node_ids
   });
 });
 
@@ -554,7 +554,7 @@ describe('Gate 5A2: the compound-id bullet names exactly the parameters that acc
       label: "docs/tools/README.md's compound node-id convention bullet (full walk)",
       codeSide,
       proseSide,
-      expectedCodeSize: 14, // 8 -> 14: batch-2 item 6 aligned six more node_id params (screenshot/metadata/design-context/find_nodes/text-styles/variables)
+      expectedCodeSize: 15, // 14 -> 15: diff_breakpoints.node_ids[] accepts compound node ids
     });
   });
 
@@ -572,8 +572,8 @@ describe('Gate 5A2: the compound-id bullet names exactly the parameters that acc
       'the declared non-node pattern set changed',
     ).toEqual(['get_screenshot.probe.expected: ^#[0-9a-fA-F]{6}(?:[0-9a-fA-F]{2})?$']);
     expect(strict.length + compound.length + nonNode.length, 'the pattern partition lost a site').toBe(patterned.length);
-    expect(strict.length + compound.length, 'the node-id pattern population changed').toBe(24);
-    expect(patterned.length, 'the walk found no patterned parameter at all').toBe(25);
+    expect(strict.length + compound.length, 'the node-id pattern population changed').toBe(25);
+    expect(patterned.length, 'the walk found no patterned parameter at all').toBe(26);
   });
 
   it('spells a count that matches the set, so rewriting the number is not free', async () => {
@@ -583,7 +583,7 @@ describe('Gate 5A2: the compound-id bullet names exactly the parameters that acc
     const size = nodes.filter((n) => n.node.pattern === COMPOUND_PATTERN).length;
     const words = [
       'zero', 'one', 'two', 'three', 'four', 'five', 'six', 'seven',
-      'eight', 'nine', 'ten', 'eleven', 'twelve', 'thirteen', 'fourteen',
+      'eight', 'nine', 'ten', 'eleven', 'twelve', 'thirteen', 'fourteen', 'fifteen',
     ];
     const word = words[size];
     expect(word, `no spelling for a set of ${size}; extend the table deliberately`).toBeDefined();
